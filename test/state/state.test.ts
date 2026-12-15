@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -77,6 +77,23 @@ test("journal round-trips entries; missing journal reads empty", async () => {
     assert.equal(entries[0]?.["ts"], "2026-12-15T00:00:00.000Z");
     assert.equal(entries[1]?.["type"], "apply");
     assert.equal(typeof entries[1]?.["ts"], "string");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("torn final journal line is ignored; invalid middle line still throws", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-journal-torn-"));
+  try {
+    const paths = getStatePaths(dir);
+    await appendJournalEntry(paths, { type: "scan" });
+    await appendFile(paths.journalPath, '{"type":"update","name":"alp');
+    const entries = await readJournalEntries(paths);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.["type"], "scan");
+
+    await appendFile(paths.journalPath, '\nnot json\n{"type":"apply"}\n');
+    await assert.rejects(readJournalEntries(paths), /invalid journal entry/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

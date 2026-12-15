@@ -23,6 +23,7 @@ test("clean skill produces no flags", async () => {
     const result = await scanSkillFolder(dir);
     assert.deepEqual(result.flags, []);
     assert.equal(result.highRisk, false);
+    assert.equal(result.complete, true);
     assert.equal(requiresAcknowledgement(result), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -79,6 +80,20 @@ test("plain Bash grant is medium, not high", async () => {
     const flag = result.flags.find((f) => f.kind === "bash-grant");
     assert.equal(flag?.severity, "medium");
     assert.equal(result.highRisk, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("oversize unscanned file marks the scan incomplete and requires acknowledgement", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-big-"));
+  try {
+    await put(join(dir, "SKILL.md"), "# Big\n");
+    await put(join(dir, "big.txt"), "a".repeat(2 * 1024 * 1024 + 1));
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.complete, false);
+    assert.equal(result.highRisk, false);
+    assert.equal(requiresAcknowledgement(result), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

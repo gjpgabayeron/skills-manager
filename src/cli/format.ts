@@ -7,7 +7,10 @@
 import type { ImportPlan } from "../core/import-plan.js";
 import type { PlacementPlan } from "../core/plan.js";
 import type { SkillInventoryEntry } from "../core/scan.js";
-import type { SecurityScanResult } from "../core/security-flags.js";
+import {
+  requiresAcknowledgement,
+  type SecurityScanResult,
+} from "../core/security-flags.js";
 import { style } from "./context.js";
 
 export function formatScanHuman(entries: SkillInventoryEntry[]): string {
@@ -112,7 +115,9 @@ export function formatPlanHuman(plan: PlacementPlan, notes: string[]): string {
 
 export function formatSecuritySummary(result: SecurityScanResult): string {
   if (result.flags.length === 0) {
-    return `security: ${style.green("no flags")}`;
+    return result.complete === false
+      ? `security: ${style.yellow("no flags, but scan incomplete — acknowledgement required")}`
+      : `security: ${style.green("no flags")}`;
   }
   const bySeverity = new Map<string, number>();
   const byKind = new Map<string, number>();
@@ -124,7 +129,7 @@ export function formatSecuritySummary(result: SecurityScanResult): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([kind, count]) => `${kind}=${count}`)
     .join(", ");
-  const ack = result.highRisk
+  const ack = requiresAcknowledgement(result)
     ? ` — ${style.red("acknowledgement required")}`
     : "";
   return (

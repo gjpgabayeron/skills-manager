@@ -1,7 +1,17 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
   hashTree,
@@ -9,6 +19,7 @@ import {
   isVolatileFileName,
 } from "../core/hash.js";
 import {
+  requiresAcknowledgement,
   scanSkillFolder,
   type SecurityScanResult,
 } from "../core/security-flags.js";
@@ -111,7 +122,12 @@ export interface FetchedSkillSource {
   sourceUrl?: string;
 }
 
-/** Fetches a skill into tempRoot (local sources are used in place). */
+/**
+ * Fetches a skill into tempRoot. Local sources are copied into tempRoot
+ * (preserving the folder basename for name derivation) so the tree that
+ * was classified/scanned is exactly the tree later copied — a live local
+ * folder mutating mid-operation cannot swap content after the scan.
+ */
 export async function fetchSkillSource(
   input: FetchSkillSourceInput,
 ): Promise<FetchedSkillSource> {
@@ -126,9 +142,11 @@ export async function fetchSkillSource(
     if (!info.isDirectory()) {
       throw new Error(`local skill source is not a directory: ${localPath}`);
     }
-    return {
-      skillDir: folderPath ? join(localPath, folderPath) : localPath,
-    };
+    const localSkillDir = folderPath ? join(localPath, folderPath) : localPath;
+    const stagedName = basename(resolve(localSkillDir)) || "local-source";
+    const stagedDir = join(tempRoot, stagedName);
+    await cp(localSkillDir, stagedDir, { recursive: true });
+    return { skillDir: stagedDir };
   }
 
   const url = specish.url ?? specish.spec;
@@ -146,26 +164,104 @@ export async function fetchSkillSource(
   };
 }
 
-/** Copies a skill folder excluding volatile paths at any depth. */
+function isInsideRoot(rootReal: string, candidateReal: string): boolean {
+  return candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
+}
+
+/**
+ * Copies a skill folder excluding volatile paths at any depth. The walk
+ * mirrors `hashTree`'s contract exactly (SM-002): broken links and links
+ * escaping the source root are excluded, link loops are not followed, and
+ * internal links are materialized as the content they point at — so the
+ * hash of the copy equals the hash of the source.
+ */
 export async function copyPristine(
   sourceDir: string,
   destDir: string,
 ): Promise<void> {
-  await mkdir(dirname(destDir), { recursive: true });
-  await cp(sourceDir, destDir, {
-    recursive: true,
-    dereference: true,
-    filter: (src: string) => {
-      const rel = relative(sourceDir, src);
-      if (rel === "") return true;
-      const segments = rel.split(/[\\/]/);
-      for (let i = 0; i < segments.length - 1; i += 1) {
-        if (isVolatileDirName(segments[i] ?? "")) return false;
+  await mkdir(destDir, { recursive: true });
+  const rootReal = await realpath(sourceDir);
+  async function walk(
+    srcAbs: string,
+    destAbs: string,
+    ancestors: Set<string>,
+  ): Promise<void> {
+    const entries = await readdir(srcAbs, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (isVolatileDirName(entry.name) || isVolatileFileName(entry.name)) {
+        continue;
       }
-      const last = segments[segments.length - 1] ?? "";
-      return !isVolatileDirName(last) && !isVolatileFileName(last);
-    },
-  });
+      const srcPath = join(srcAbs, entry.name);
+      const destPath = join(destAbs, entry.name);
+      const lst = await lstat(srcPath);
+      if (lst.isSymbolicLink()) {
+        const target = await stat(srcPath).catch(() => null);
+        if (!target) continue;
+        const targetReal = await realpath(srcPath);
+        if (!isInsideRoot(rootReal, targetReal)) continue;
+        if (target.isDirectory()) {
+          if (ancestors.has(targetReal)) continue;
+          await mkdir(destPath, { recursive: true });
+          ancestors.add(targetReal);
+          await walk(srcPath, destPath, ancestors);
+          ancestors.delete(targetReal);
+        } else if (target.isFile()) {
+          await cp(srcPath, destPath, { dereference: true });
+        }
+        continue;
+      }
+      if (lst.isDirectory()) {
+        await mkdir(destPath, { recursive: true });
+        const dirReal = await realpath(srcPath);
+        ancestors.add(dirReal);
+        await walk(srcPath, destPath, ancestors);
+        ancestors.delete(dirReal);
+      } else if (lst.isFile()) {
+        await cp(srcPath, destPath);
+      }
+    }
+  }
+  await walk(sourceDir, destDir, new Set([rootReal]));
+}
+
+/**
+ * Ensures `snapshotDir` holds exactly the tree hashing to `expectedHash`
+ * (SM-005): an existing directory is trusted only after its content hash
+ * verifies (a partial snapshot left by an interrupted copy is replaced),
+ * and a fresh copy is staged, verified, then renamed into place — a
+ * snapshot directory is never observable in a partial state.
+ */
+export async function ensureVerifiedSnapshot(
+  sourceDir: string,
+  snapshotDir: string,
+  expectedHash: string,
+): Promise<void> {
+  const exists = await stat(snapshotDir).then(
+    (info) => info.isDirectory(),
+    () => false,
+  );
+  if (exists && (await hashTree(snapshotDir)).hash === expectedHash) {
+    return;
+  }
+  if (exists) {
+    await rm(snapshotDir, { recursive: true, force: true });
+  }
+  await mkdir(dirname(snapshotDir), { recursive: true });
+  const stagingDir = `${snapshotDir}.staging-${String(process.pid)}-${String(Date.now())}`;
+  try {
+    await copyPristine(sourceDir, stagingDir);
+    const verify = (await hashTree(stagingDir)).hash;
+    if (verify !== expectedHash) {
+      throw new Error(
+        `snapshot verification failed for ${snapshotDir}: expected ${expectedHash}, got ${verify}`,
+      );
+    }
+    await rename(stagingDir, snapshotDir);
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 export interface ImportFetchedSkillInput {
@@ -218,13 +314,7 @@ export async function importFetchedSkill(
   }
 
   await ensureDataLayout(paths);
-  const snapshotExists = await stat(snapshotDir).then(
-    (info) => info.isDirectory(),
-    () => false,
-  );
-  if (!snapshotExists) {
-    await copyPristine(sourceDir, snapshotDir);
-  }
+  await ensureVerifiedSnapshot(sourceDir, snapshotDir, hash);
   if (!alreadyInstalled) {
     await copyPristine(sourceDir, libraryPath);
   }
@@ -290,9 +380,11 @@ export async function installSkill(
 
     // Security gate runs before any Library/snapshot/journal writes.
     const security = await scanSkillFolder(fetched.skillDir);
-    if (security.highRisk && !input.acknowledgeRisk) {
+    if (requiresAcknowledgement(security) && !input.acknowledgeRisk) {
       throw new Error(
-        `skill "${name}" has high-risk flags requiring acknowledgement (--acknowledge-risk): ${flagSummary(security)}`,
+        security.highRisk
+          ? `skill "${name}" has high-risk flags requiring acknowledgement (--acknowledge-risk): ${flagSummary(security)}`
+          : `skill "${name}" could not be fully scanned; acknowledgement (--acknowledge-risk) is required to proceed`,
       );
     }
 

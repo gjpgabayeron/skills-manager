@@ -29,6 +29,12 @@ export interface SecurityScanResult {
   flags: SecurityFlag[];
   highRisk: boolean;
   counts: Partial<Record<SecurityFlagKind, number>>;
+  /**
+   * False when part of the tree could not be scanned (unreadable
+   * entries, oversized/binary files skipped, or the flag cap was hit).
+   * Gates must treat an incomplete scan as requiring acknowledgement.
+   */
+  complete: boolean;
 }
 
 const SCRIPT_EXTENSIONS = new Set([
@@ -123,22 +129,30 @@ async function walk(
   dir: string,
   relDir: string,
   flags: SecurityFlag[],
+  state: { complete: boolean },
 ): Promise<void> {
-  if (flags.length >= MAX_FLAGS) return;
+  if (flags.length >= MAX_FLAGS) {
+    state.complete = false;
+    return;
+  }
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
+    state.complete = false;
     return;
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
-    if (flags.length >= MAX_FLAGS) return;
+    if (flags.length >= MAX_FLAGS) {
+      state.complete = false;
+      return;
+    }
     const full = join(dir, entry.name);
     const relPath = rel(relDir, entry.name);
     if (entry.isDirectory()) {
       if (!isVolatileDirName(entry.name)) {
-        await walk(root, full, relPath, flags);
+        await walk(root, full, relPath, flags, state);
       }
       continue;
     }
@@ -168,9 +182,15 @@ async function walk(
     try {
       bytes = await readFile(full);
     } catch {
+      // Unreadable entries (incl. symlinked directories, which readFile
+      // rejects) were not scanned.
+      state.complete = false;
       continue;
     }
-    if (bytes.length > MAX_TEXT_BYTES || bytes.includes(0)) continue;
+    if (bytes.length > MAX_TEXT_BYTES || bytes.includes(0)) {
+      state.complete = false;
+      continue;
+    }
     scanText(relPath, bytes.toString("utf8"), flags);
   }
 }
@@ -179,7 +199,8 @@ export async function scanSkillFolder(
   dir: string,
 ): Promise<SecurityScanResult> {
   const flags: SecurityFlag[] = [];
-  await walk(dir, dir, "", flags);
+  const state = { complete: true };
+  await walk(dir, dir, "", flags, state);
   const counts: Partial<Record<SecurityFlagKind, number>> = {};
   for (const flag of flags) {
     counts[flag.kind] = (counts[flag.kind] ?? 0) + 1;
@@ -188,10 +209,15 @@ export async function scanSkillFolder(
     flags,
     highRisk: flags.some((flag) => flag.severity === "high"),
     counts,
+    complete: state.complete && flags.length < MAX_FLAGS,
   };
 }
 
-/** FR-020: high-risk results require explicit acknowledgement before apply. */
+/**
+ * FR-020: high-risk results require explicit acknowledgement before apply.
+ * An incomplete scan (content that could not be scanned, so the absence of
+ * high-risk flags proves nothing) requires acknowledgement too.
+ */
 export function requiresAcknowledgement(result: SecurityScanResult): boolean {
-  return result.highRisk;
+  return result.highRisk || result.complete === false;
 }
