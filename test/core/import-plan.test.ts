@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { scanLibrary } from "../../src/core/scan.js";
+import {
+  buildImportPlan,
+  scanHostPlacements,
+} from "../../src/core/import-plan.js";
+import { hostRootDescriptors } from "../../src/hosts/registry.js";
+
+async function put(path: string, content: string): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, content);
+}
+
+async function linkTo(target: string, link: string): Promise<void> {
+  await mkdir(join(link, ".."), { recursive: true });
+  await symlink(
+    target,
+    link,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+}
+
+/** Digest of relative paths + file contents + link targets, for zero-write proofs. */
+async function treeDigest(root: string): Promise<string> {
+  const lines: string[] = [];
+  async function walk(dir: string, rel: string): Promise<void> {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        lines.push(`${relPath} -> ${await readlink(full)}`);
+      } else if (entry.isDirectory()) {
+        await walk(full, relPath);
+      } else {
+        const content = await readFile(full);
+        const digest = createHash("sha256").update(content).digest("hex");
+        lines.push(`${relPath} ${digest}`);
+      }
+    }
+  }
+  await walk(root, "");
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+test("import preview mirrors the reference machine, diverged copies conflict, zero writes", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-import-home-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await put(join(library, "locked-skill", "SKILL.md"), "# locked\n");
+    await put(join(library, "manual-skill", "SKILL.md"), "# manual\n");
+    await put(join(library, "use-railway", "SKILL.md"), "# railway v1\n");
+    await put(join(library, "figma-x", "SKILL.md"), "# figma\n");
+
+    // Claude sees locked-skill through a junction into the Library.
+    await linkTo(
+      join(library, "locked-skill"),
+      join(home, ".claude", "skills", "locked-skill"),
+    );
+    // Cursor holds a real copy of use-railway with identical content.
+    await put(
+      join(home, ".cursor", "skills", "use-railway", "SKILL.md"),
+      "# railway v1\n",
+    );
+    // The deprecated Codex root holds a diverged real copy.
+    await put(
+      join(home, ".codex", "skills", "use-railway", "SKILL.md"),
+      "# railway v2 diverged\n",
+    );
+    // OpenCode holds a same-content copy of figma-x and a host-only skill.
+    await put(
+      join(home, ".config", "opencode", "skills", "figma-x", "SKILL.md"),
+      "# figma\n",
+    );
+    await put(
+      join(home, ".config", "opencode", "skills", "extras-skill", "SKILL.md"),
+      "# extras\n",
+    );
+
+    const lockEntries = [
+      {
+        name: "locked-skill",
+        source: "example/locked",
+        commit: "abc1234",
+        folderHash: "c".repeat(64),
+        folderHashKind: "github-tree-sha" as const,
+      },
+    ];
+
+    const before = await treeDigest(home);
+    const libraryEntries = await scanLibrary(library);
+    const placements = await scanHostPlacements(
+      hostRootDescriptors({ homeDir: home }),
+    );
+    const plan = buildImportPlan({ libraryEntries, placements, lockEntries });
+    const after = await treeDigest(home);
+    assert.equal(after, before, "preview must perform zero writes");
+
+    assert.deepEqual(plan.summary, {
+      adopt: 4,
+      alreadyManaged: 0,
+      conflict: 1,
+      total: 5,
+    });
+    const byName = new Map(plan.items.map((item) => [item.name, item]));
+
+    const conflict = byName.get("use-railway");
+    assert.equal(conflict?.action, "conflict");
+    assert.equal(conflict?.hashes.length, 2);
+
+    const locked = byName.get("locked-skill");
+    assert.equal(locked?.action, "adopt");
+    assert.equal(locked?.provenance.manual, false);
+    assert.equal(locked?.provenance.source, "example/locked");
+    assert.equal(locked?.provenance.commit, "abc1234");
+
+    assert.equal(byName.get("manual-skill")?.action, "adopt");
+    assert.equal(byName.get("manual-skill")?.provenance.manual, true);
+    assert.equal(byName.get("figma-x")?.action, "adopt");
+    assert.equal(byName.get("extras-skill")?.action, "adopt");
+    assert.match(byName.get("extras-skill")?.reason ?? "", /host-only/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a hash already managed is reported already-managed, not adopt", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-managed-home-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await put(join(library, "figma-x", "SKILL.md"), "# figma\n");
+    const libraryEntries = await scanLibrary(library);
+    const figmaHash = libraryEntries[0]?.hash;
+    assert.ok(figmaHash);
+
+    const plan = buildImportPlan({
+      libraryEntries,
+      managedHashes: new Set([figmaHash]),
+    });
+    assert.equal(plan.summary.alreadyManaged, 1);
+    assert.equal(plan.items[0]?.action, "already-managed");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a broken link placement is a conflict needing attention", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-broken-home-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await mkdir(library, { recursive: true });
+
+    // Create a junction to a real folder, then delete the folder.
+    const gone = join(home, "gone-target");
+    await put(join(gone, "SKILL.md"), "# gone\n");
+    await linkTo(gone, join(home, ".claude", "skills", "dead-skill"));
+    await rm(gone, { recursive: true, force: true });
+
+    const placements = await scanHostPlacements(
+      hostRootDescriptors({ homeDir: home }),
+    );
+    const dead = placements.find((p) => p.name === "dead-skill");
+    assert.equal(dead?.brokenLink, true);
+    assert.equal(dead?.hash, null);
+
+    const plan = buildImportPlan({
+      libraryEntries: await scanLibrary(library),
+      placements,
+    });
+    assert.equal(plan.items[0]?.action, "conflict");
+    assert.match(plan.items[0]?.reason ?? "", /broken link/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

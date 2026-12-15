@@ -1,45 +1,72 @@
 #!/usr/bin/env node
-// Prism CLI entry point.
-// Phase 1 skeleton: argument handling only. Engine commands (scan, import,
-// plan, apply, rollback, status, doctor, ui, tui) land in later phases.
+// Prism CLI entry point: commander program shell. Subcommand definitions
+// live in src/cli/commands/; this file wires them to process exit codes:
+//   0  success (including --help/--version display)
+//   1  runtime failure (blocked plan, doctor findings, drifted rollback)
+//   2  usage error (bad options, unknown command, handler UsageError)
+
+import { Command, CommanderError } from "commander";
+
+import { UsageError } from "./cli/args.js";
+import { registerCommands } from "./cli/commands/index.js";
+import { style } from "./cli/context.js";
+import { renderBanner } from "./cli/style.js";
 
 const VERSION = "0.0.1";
 
-const HELP = `prismctl ${VERSION}
+const program = new Command();
+program
+  .name("prismctl")
+  .description(
+    "Manage which AI agent skills each host can see, per project and per host.",
+  )
+  .version(VERSION)
+  .addHelpText("before", () => {
+    const lines = renderBanner(style);
+    return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
+  })
+  .addHelpText(
+    "afterAll",
+    `
+Exit codes:
+  0  success
+  1  runtime failure (blocked plan, doctor findings, drifted rollback)
+  2  usage error (bad options, unknown command)
+`,
+  )
+  .exitOverride();
 
-Manage which AI agent skills each host can see, per project and per host.
+registerCommands(program);
 
-Usage:
-  prismctl <command> [options]
-
-Planned commands:
-  scan       Inventory the Library (read-only)
-  import     Preview then adopt an existing skill collection
-  plan       Show the placement plan for a projection
-  apply      Execute an approved plan
-  rollback   Undo an apply via its receipt
-  status     Show managed state
-  doctor     Report drift, stale copies, broken links, budget overruns
-  ui         Launch the local web wrapper
-  tui        Launch the optional terminal UI
-
-Run 'prismctl <command> --help' for command options.
-`;
-
-const args = process.argv.slice(2);
-const command = args[0];
-
-if (command === undefined || command === "--help" || command === "-h") {
-  process.stdout.write(HELP);
+const firstArg = process.argv[2];
+if (firstArg === undefined) {
+  // No arguments: root help on stdout, exit 0. Commander alone would print
+  // help to stderr with a failure code for a bare invocation.
+  program.outputHelp();
 } else if (
-  command === "--version" ||
-  command === "-v" ||
-  command === "version"
+  !firstArg.startsWith("-") &&
+  !program.commands.some((candidate) => candidate.name() === firstArg)
 ) {
-  process.stdout.write(`prismctl ${VERSION}\n`);
-} else {
+  // Unknown subcommand is a usage error even when followed by --help
+  // (commander would otherwise display root help and exit 0).
   process.stderr.write(
-    `prismctl: unknown command '${command}' (not implemented yet)\n\n${HELP}`,
+    `prismctl: unknown command '${firstArg}'\n\n${program.helpInformation()}`,
   );
   process.exitCode = 2;
+} else {
+  try {
+    await program.parseAsync(process.argv);
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      // Commander already printed the message (help, version, or error).
+      process.exitCode = error.exitCode === 0 ? 0 : 2;
+    } else if (error instanceof UsageError) {
+      process.stderr.write(`prismctl: ${error.message}\n`);
+      process.exitCode = 2;
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`prismctl: ${message}\n`);
+      process.exitCode = 1;
+    }
+  }
 }

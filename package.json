@@ -8,16 +8,17 @@
     "prismctl": "./dist/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "test": "tsc -p tsconfig.test.json && node --test \"dist-test/test/**/*.test.js\""
   },
   "lint-staged": {
     "*.{js,mjs,cjs,ts,tsx}": [
@@ -40,5 +41,8 @@
     "prettier": "3.10.3",
     "typescript": "^5.7.0",
     "typescript-eslint": "8.76.0"
+  },
+  "dependencies": {
+    "commander": "^15.1.0"
   }
 }

@@ -66,10 +66,10 @@ Entry criteria: Phase 0 exit criteria met.
 Exit criteria: The CLI runs `scan` against a fixture Library and prints the
 hash inventory; unit tests pass; no placement code exists yet.
 
-- [ ] T005 Scaffold the TypeScript package (CLI entry, test runner, build) — `package.json`, `tsconfig.json`, `src/cli.ts`
-- [ ] T006 Add machine-state layout: data dir resolution, JSON/JSONL journal, snapshot store paths — `src/state/paths.ts`, `src/state/journal.ts`
-- [ ] T007 Implement canonical tree hashing per T003 — `src/core/hash.ts`
-- [ ] T008 Implement read-only Library scan producing the revision inventory (hash, name, provenance, host placements found) — `src/core/scan.ts`
+- [x] T005 Scaffold the TypeScript package (CLI entry, test runner, build) — `package.json`, `tsconfig.json`, `src/cli.ts`
+- [x] T006 Add machine-state layout: data dir resolution, JSON/JSONL journal, snapshot store paths — `src/state/paths.ts`, `src/state/journal.ts`
+- [x] T007 Implement canonical tree hashing per T003 — `src/core/hash.ts`
+- [x] T008 Implement read-only Library scan producing the revision inventory (hash, name, provenance, host placements found) — `src/core/scan.ts`
 
 ### Phase 2: Adapters and preview-first import
 
@@ -79,10 +79,10 @@ Exit criteria: First-run import on a fixture mirroring the reference machine
 (80 skills, 5 manual, duplicated real copies) produces a correct preview
 plan with zero writes before approval (spec SC-001).
 
-- [ ] T009 Implement the Agent Host adapter registry with path resolution, shared-root labelling, and budget constants from T001 — `src/hosts/registry.ts`, `src/hosts/claude.ts`, `src/hosts/codex.ts`, `src/hosts/opencode.ts`, `src/hosts/cursor.ts`, `src/hosts/gemini.ts`
-- [ ] T010 Implement dedupe/grouping by content hash, with diverged same-name folders presented as distinct revisions — `src/core/identity.ts`
-- [ ] T011 Implement the import preview plan (adopt / already-managed / conflict) with no writes — `src/core/import-plan.ts`
-- [ ] T012 Parse upstream locks (`.agents/.skill-lock.json`, project `skills-lock.json`) and the thin manifest shape — `src/core/locks.ts`, `src/core/manifest.ts`
+- [x] T009 Implement the Agent Host adapter registry with path resolution, shared-root labelling, and budget constants from T001 — `src/hosts/registry.ts`, `src/hosts/claude.ts`, `src/hosts/codex.ts`, `src/hosts/opencode.ts`, `src/hosts/cursor.ts`, `src/hosts/gemini.ts`
+- [x] T010 Implement dedupe/grouping by content hash, with diverged same-name folders presented as distinct revisions — `src/core/identity.ts`
+- [x] T011 Implement the import preview plan (adopt / already-managed / conflict) with no writes — `src/core/import-plan.ts`
+- [x] T012 Parse upstream locks (`.agents/.skill-lock.json`, project `skills-lock.json`) and the thin manifest shape — `src/core/locks.ts`, `src/core/manifest.ts`
 
 ### Phase 3: Placements, receipts, and rollback
 
@@ -92,11 +92,11 @@ Exit criteria: Seeded-conflict and drifted-rollback acceptance tests pass
 (spec SC-002, SC-004); an apply followed by rollback restores the fixture
 tree exactly for owned paths.
 
-- [ ] T013 Implement plan-before-apply generation: create/link/copy/no-op/conflict per path — `src/core/plan.ts`
-- [ ] T014 Implement placement execution: symlink → Windows junction → labelled copy fallback — `src/core/placements.ts`
-- [ ] T015 Implement receipts (owned paths, before/after state, warnings) and rollback that stops on drift — `src/core/receipts.ts`
-- [ ] T016 Implement adopt-as-Fork for Unmanaged conflicts — `src/core/forks.ts`
-- [ ] T017 Wire CLI commands: `scan`, `import`, `plan`, `apply`, `rollback`, `status` — `src/cli.ts`
+- [x] T013 Implement plan-before-apply generation: create/link/copy/no-op/conflict per path — `src/core/plan.ts`
+- [x] T014 Implement placement execution: symlink → Windows junction → labelled copy fallback — `src/core/placements.ts`
+- [x] T015 Implement receipts (owned paths, before/after state, warnings) and rollback that stops on drift — `src/core/receipts.ts`
+- [x] T016 Implement adopt-as-Fork for Unmanaged conflicts — `src/core/forks.ts`
+- [x] T017 Wire CLI commands: `scan`, `import`, `plan`, `apply`, `rollback`, `status` — `src/cli.ts`
 
 ### Phase 4: Search, install, and guarded updates
 
@@ -107,11 +107,11 @@ Exit criteria: Fixture install lands in the Library unplaced with
 provenance and base snapshot (spec SC-003); both-sides-changed update is
 blocked with a conflict list and zero writes.
 
-- [ ] T018 Implement skills.sh and GitHub search clients, annotated with Library state — `src/sources/skills-sh.ts`, `src/sources/github.ts`
-- [ ] T019 Implement thin installer: fetch pinned source to temp, snapshot base, import to Library, record provenance; local folder and git URL via the same fetch path — `src/sources/install.ts`
-- [ ] T020 Implement post-install import for delegated CLI installs, marked lower-confidence — `src/sources/delegated.ts` (depends: T019)
-- [ ] T021 Implement security flag heuristics (`!` execution, `Bash(*)`, scripts, network URLs, external refs) with acknowledgement gating — `src/core/security-flags.ts`
-- [ ] T022 Implement guarded update check: temp fetch, diff vs base snapshot, conflict blocking, no auto-merge — `src/core/update.ts` (depends: T019, T021)
+- [x] T018 Implement skills.sh and GitHub search clients, annotated with Library state — `src/sources/skills-sh.ts`, `src/sources/github.ts`
+- [x] T019 Implement thin installer: fetch pinned source to temp, snapshot base, import to Library, record provenance; local folder and git URL via the same fetch path — `src/sources/install.ts`
+- [x] T020 Implement post-install import for delegated CLI installs, marked lower-confidence — `src/sources/delegated.ts` (depends: T019)
+- [x] T021 Implement security flag heuristics (`!` execution, `Bash(*)`, scripts, network URLs, external refs) with acknowledgement gating — `src/core/security-flags.ts`
+- [x] T022 Implement guarded update check: temp fetch, diff vs base snapshot, conflict blocking, no auto-merge — `src/core/update.ts` (depends: T019, T021)
 
 ### Phase 5: Doctor
 
@@ -123,9 +123,9 @@ stale copy, a drifted linked placement, and a budget overrun together
 alone performs the full v1 workflow (scan/import, search/install,
 place/rollback, guarded updates, doctor) with no web UI involved.
 
-- [ ] T023 Implement drift detection: re-hash placements, snapshot drifted linked edits as new revisions — `src/core/doctor.ts` (depends: T007, T014)
-- [ ] T024 Implement per-host listing-cost estimation and advisory budget warnings — `src/core/budget.ts` (depends: T009)
-- [ ] T025 Add `doctor` CLI command and surface snapshot-store size — `src/cli.ts` (depends: T023, T024)
+- [x] T023 Implement drift detection: re-hash placements, snapshot drifted linked edits as new revisions — `src/core/doctor.ts` (depends: T007, T014)
+- [x] T024 Implement per-host listing-cost estimation and advisory budget warnings — `src/core/budget.ts` (depends: T009)
+- [x] T025 Add `doctor` CLI command and surface snapshot-store size — `src/cli.ts` (depends: T023, T024)
 
 ### Phase 6: Local web UI
 
@@ -257,3 +257,135 @@ phase before Phase 3 writes anything outside fixture directories.
   adopted, including the two-hash rule; the spec's matching
   NEEDS CLARIFICATION is resolved and FR-005 amended accordingly. T007 may
   now implement against these rules.
+- 2026-12-15: Phase 1 complete (T005–T008). Test runner is Node's built-in
+  `node:test` over compiled tests (`npm test`, 12 tests, no new dependency);
+  CI gained a Test step. Machine state resolves per-OS with a `PRISMCTL_HOME`
+  override (`src/state/paths.ts`) plus an append-only JSONL journal
+  (`src/state/journal.ts`); resolution alone never writes. Canonical hashing
+  (`src/core/hash.ts`) matches both upstream `computedHash` test vectors,
+  normalizes CRLF for text only, excludes volatile paths at any depth while
+  listing them, and keeps escaping/looping links out with warnings. The CLI
+  `scan` command (`--library`, `--json`) is read-only and verified against a
+  fixture Library. No placement code exists yet. Gates: `format:check`,
+  `lint`, `typecheck`, `build`, and `test` all pass.
+- 2026-12-15: Phase 2 complete (T009–T012). The five-host adapter registry
+  (`src/hosts/`) encodes native write roots per the T001 research, with
+  compatibility/shared roots observation-only and labelled all-or-nothing
+  (Codex `.agents` roots shared; deprecated `.codex` roots observed pending
+  the Phase 3 runtime probe; Gemini's `.agents` alias observed, never
+  written). Verified budget constants for Claude/Codex; the other three hosts
+  carry `verified: false`. Identity grouping (`src/core/identity.ts`) dedupes
+  by content hash and presents diverged same-name folders as distinct
+  revisions. Upstream locks parse tolerantly (`src/core/locks.ts`): global
+  `skillFolderHash` is a GitHub tree SHA, project `computedHash` is our
+  hash kind; the thin manifest (`src/core/manifest.ts`) models only
+  per-host assignments, link/copy mode, Forks, and manual skills. The CLI
+  `import` preview is read-only (`--apply` refuses until Phase 3): verified
+  on a fixture mirroring the reference machine (zero writes proven by tree
+  digest) and by a real-machine smoke run — 97 names (96 adopt, 1 conflict:
+  `figma-design-to-code` diverged copies; `use-railway` copies hash
+  identical), 22 provenance-manual names (the 5 unlocked Library skills plus
+  host-only installs), exactly 75 lock-matched names. 31 tests pass; all
+  gates pass. No placement execution yet (Phase 3).
+- 2026-12-15: Phase 3 complete (T013–T017). Plan-before-apply
+  (`src/core/plan.ts`) classifies each manifest assignment as
+  link/copy/no-op/conflict against the Library and the snapshot store,
+  resolving sources by content hash; an occupied target with different
+  content — or a missing revision — blocks the whole plan. Placement
+  execution (`src/core/placements.ts`) tries symlink, then Windows
+  junction, then a labelled copy fallback; every create is hash-verified.
+  Receipts (`src/core/receipts.ts`) record owned paths with before/after
+  state and are journaled locally; rollback removes only owned placements
+  still matching their recorded after-state — drifted placements are left
+  untouched and reported, others are still removed. Adopt-as-Fork
+  (`src/core/forks.ts`) snapshots Unmanaged occupied content (volatile
+  files excluded) into the content-addressed store and rewrites the
+  manifest entry to the Fork revision with `forkOf`, via
+  `plan --adopt-conflicts`. CLI `plan`/`apply`/`rollback`/`status` are
+  wired (`src/cli.ts`); blocked apply exits 1 with zero writes, including
+  no data-directory creation (SC-002). Apply followed by rollback restores
+  the fixture tree exactly (SC-004). 42 tests pass; all gates pass. Codex
+  `.codex` write roots remain observation-only — the runtime probe is
+  deferred and non-blocking for Phase 4.
+- 2026-12-15: Phase 4 complete (T018–T022). Search clients
+  (`src/sources/skills-sh.ts` via the legacy unauthenticated endpoint,
+  `src/sources/github.ts` via the GitHub API) return results annotated with
+  Library state — installed revision, placements, update availability
+  (FR-024). The thin installer (`src/sources/install.ts`) fetches skills.sh,
+  GitHub, local-folder, and git-URL sources to a temp dir, runs the security
+  flag scan (`src/core/security-flags.ts`: dynamic `!` execution,
+  `Bash(*)`, bundled scripts, network URLs, external instruction refs), and
+  requires explicit acknowledgement for high-risk results before any write
+  (FR-020); it then stores a pristine base snapshot and imports into the
+  Library unplaced, refusing to overwrite a different-content same-name
+  folder, with provenance journaled (FR-008/FR-009). Delegated-CLI installs
+  are imported from their placed result and marked lower-confidence
+  (`src/sources/delegated.ts`, FR-010). Guarded updates
+  (`src/core/update.ts`) fetch upstream to temp and three-way-diff against
+  the base snapshot: upstream-only changes apply, local-only changes are
+  kept, and both-sides-changed files block the update with a conflict list
+  and zero writes — no auto-merge (FR-018/FR-019, SC-003). CLI
+  `search`/`install`/`update`/`import-delegated` are wired (`src/cli.ts`).
+  56 tests pass; all gates pass.
+- 2026-12-15: Phase 5 complete (T023–T025) — the first deliverable is
+  complete: the CLI alone performs the full v1 workflow. Doctor
+  (`src/core/doctor.ts`) re-hashes host placements in one run and reports
+  drifted linked placements, stale copy placements (managed copies whose
+  Library revision moved on, distinguished via receipts), diverged duplicate
+  copies, broken links, and budget overruns (FR-022, SC-005); external edits
+  to linked placements are snapshotted as new revisions on detection, and
+  placements themselves are never altered (FR-023). Listing-cost estimation
+  (`src/core/budget.ts`) extracts each skill's frontmatter description,
+  estimates per-host listing characters against the adapter budgets
+  (verified hosts warn, unverified hosts report cost only), and flags
+  descriptions over the per-entry cap — warnings never block an apply
+  (FR-021). The `doctor` CLI command exits 1 when findings exist and always
+  surfaces snapshot-store size (revision count and bytes; no silent
+  pruning). 63 tests pass; all gates pass.
+- 2026-12-15: Placement-lifecycle state-machine audit remediated
+  (`docs/audits/placement-lifecycle-state-machine-audit-2026-12-15.md`,
+  findings SM-001–SM-010). Partial applies now record the failed
+  placement in the receipt (marked created only when our create actually
+  landed the intended revision), the receipt file is flushed after every
+  placement with an `apply-started` journal entry up front (crash window
+  closed), and each target is re-inspected immediately before creation —
+  content that arrived after planning aborts the apply instead of being
+  overwritten, with a matching guard in `createPlacement`. Rollback
+  journal entries now record `removedTargets` and doctor's receipt fold
+  honors them (legacy entries without the field exclude their whole
+  receipt), so rolled-back copies classify as diverged rather than
+  stale. Doctor drift snapshots are idempotent across runs, fork
+  adoptions are journaled (`fork-adopt`, new snapshots only), and
+  `readReceipt` validates every entry's name/targetPath/created fields.
+  Six new tests cover partial apply, changed-since-planning abort,
+  repeat rollback, broken-link adoption, drift idempotency, and the
+  rollback fold. 69 tests pass; all gates pass.
+- 2026-12-15: CLI built on commander 15.1.0 (the only runtime
+  dependency): one module per command under `src/cli/commands/`, shared
+  context/formatting/projection helpers under `src/cli/`, and a thin
+  entrypoint (`src/cli.ts`) owning the 0/1/2 exit contract — bare
+  invocation prints help on stdout exit 0, unknown subcommands are usage
+  errors even with `--help`, and `copyInheritedSettings` makes
+  subcommand parse errors exit 2. Requires Node >=22.12.0 (commander's
+  floor); `--version` prints the bare version number and `--opt=value`
+  syntax is accepted. Human output follows the skills.sh installer
+  feel: bar-framed intro/outro sections, semantic color (green ok,
+  yellow warning, red blocked/error, dim hashes/paths), aligned tables
+  for scan/import/plan/doctor, glyph log lines, and stderr spinners for
+  the heavier commands — all via `src/cli/style.ts` and
+  `src/cli/format.ts`. Per-command `--help` prints real usage for every
+  command and documents the exit-code contract; missing manifest and
+  Library errors name the path searched and the remedy instead of raw
+  ENOENT. Framing and color engage only on an interactive TTY
+  (`NO_COLOR`/`TERM=dumb` respected; color via `util.styleText`
+  feature-detected), so piped output and every `--json` payload stay
+  byte-identical. 95 tests pass; all gates pass; demo lifecycle
+  verified end to end.
+- 2026-12-15: Gradient ASCII "PRISM" banner on root help
+  > (`renderBanner` in `src/cli/style.ts`, wired via commander
+  > `addHelpText("before", ...)` in `src/cli.ts`): white → deep prism blue
+  > (#0B16C9) truecolor gradient top-to-bottom, gated on TTY framing plus
+  > `COLORTERM=truecolor|24bit` (cyan fallback when colored without
+  > truecolor, plain block art under NO_COLOR, no lines when piped so
+  > `--json` and piped output stay byte-identical). Five new tests in
+  > `test/cli/banner.test.ts`; 95 tests pass; all gates pass.

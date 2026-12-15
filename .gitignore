@@ -9,6 +9,7 @@ pnpm-debug.log*
 coverage/
 
 dist/
+dist-test/
 build/
 
 .env
