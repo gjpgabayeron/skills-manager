@@ -162,7 +162,10 @@ only placements the manager created, so that undo is safe.
   shared root as all-or-nothing for per-host toggling through that root.
 - FR-005: The system MUST identify a Skill Revision by a content hash over
   its canonical file tree, with sorted paths and LF-normalized text, and MUST
-  treat Name as a mutable label only.
+  treat Name as a mutable label only. Volatile files (VCS metadata,
+  dependencies and local environments, tool caches, generated lockfiles,
+  installer/lock bookkeeping, and OS/editor residue, at any depth) MUST be
+  excluded from the hash and MUST still be listed as ignored volatile.
 - FR-006: When two folders share a Name but differ in content hash, the
   system MUST present them as distinct revisions or Forks and MUST NOT merge
   them by Name.
@@ -286,9 +289,12 @@ only placements the manager created, so that undo is safe.
 
 ## Unresolved questions
 
-- NEEDS CLARIFICATION: The exact volatile-file exclusion list for the
-  canonical tree hash (for example lockfiles inside a skill folder) is to be
-  finalized in plan Phase 0 before any hash is trusted for identity.
+- Resolved 2026-12-15: The volatile-file exclusion list for the canonical
+  tree hash is adopted as proposed in `docs/research/host-adapters.md` §3.2
+  (`sm-tree-sha256-v1`): VCS metadata, dependencies/local environments, tool
+  caches, generated lockfiles, installer/lock bookkeeping, and OS/editor
+  residue are excluded at any depth but still listed as ignored volatile;
+  build outputs and assets are not blanket-excluded.
 - NEEDS CLARIFICATION: Exact per-host placement paths and listing-budget
   constants for Cursor and Gemini are to be verified against host
   documentation in plan Phase 0; spec values for Claude/Codex are estimates

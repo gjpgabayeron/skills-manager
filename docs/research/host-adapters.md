@@ -282,8 +282,10 @@ project|user` (default `project`; default agent `github-copilot`
 
 ## 3. Canonical tree hash — PROPOSED rules (T003)
 
-Everything in this section is a **proposal** for the manager's identity
-hash, labelled `sm-tree-sha256-v1` below. It is deliberately built on the
+Everything in this section was a **proposal** for the manager's identity
+hash, labelled `sm-tree-sha256-v1` below — **accepted by the maintainer on
+2026-12-15** as the v1 identity-hash rule set, including the §3.2
+volatile-exclusion list and the two-hash rule. It is deliberately built on the
 upstream `skills-lock.json` v2 `computedHash` algorithm (verified text in
 the vercel-labs/skills README via Context7) so that a manager hash can be
 cross-checked against upstream locks, with two recorded divergences:
