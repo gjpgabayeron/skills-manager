@@ -1,11 +1,11 @@
 {
-  "name": "skills-manager",
+  "name": "prismctl",
   "version": "0.0.1",
   "private": true,
-  "description": "Local control plane for AI agent skills: manage which skills each agent host can see, per project and per host.",
+  "description": "Prism — local control plane for AI agent skills: manage which skills each agent host can see, per project and per host.",
   "type": "module",
   "bin": {
-    "skills-manager": "./dist/cli.js"
+    "prismctl": "./dist/cli.js"
   },
   "engines": {
     "node": ">=20"

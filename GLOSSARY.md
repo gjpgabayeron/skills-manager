@@ -1,6 +1,6 @@
-# Skills Manager
+# Prism
 
-Domain language for managing which skills a developer's agent hosts can see, per project and per host, on a single machine.
+Domain language for Prism (`prismctl`): managing which skills a developer's agent hosts can see, per project and per host, on a single machine.
 
 ## Language
 

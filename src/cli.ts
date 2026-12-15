@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Skills Manager CLI entry point.
+// Prism CLI entry point.
 // Phase 1 skeleton: argument handling only. Engine commands (scan, import,
 // plan, apply, rollback, status, doctor, ui, tui) land in later phases.
 
 const VERSION = "0.0.1";
 
-const HELP = `skills-manager ${VERSION}
+const HELP = `prismctl ${VERSION}
 
 Manage which AI agent skills each host can see, per project and per host.
 
 Usage:
-  skills-manager <command> [options]
+  prismctl <command> [options]
 
 Planned commands:
   scan       Inventory the Library (read-only)
@@ -23,7 +23,7 @@ Planned commands:
   ui         Launch the local web wrapper
   tui        Launch the optional terminal UI
 
-Run 'skills-manager <command> --help' for command options.
+Run 'prismctl <command> --help' for command options.
 `;
 
 const args = process.argv.slice(2);
@@ -36,10 +36,10 @@ if (command === undefined || command === "--help" || command === "-h") {
   command === "-v" ||
   command === "version"
 ) {
-  process.stdout.write(`skills-manager ${VERSION}\n`);
+  process.stdout.write(`prismctl ${VERSION}\n`);
 } else {
   process.stderr.write(
-    `skills-manager: unknown command '${command}' (not implemented yet)\n\n${HELP}`,
+    `prismctl: unknown command '${command}' (not implemented yet)\n\n${HELP}`,
   );
   process.exitCode = 2;
 }

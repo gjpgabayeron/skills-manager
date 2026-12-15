@@ -57,7 +57,7 @@ resolved or carried as explicit spec amendments.
 - [ ] T001 Verify per-host placement paths and listing budgets for Claude Code, Codex, OpenCode, Cursor, Gemini — `docs/research/host-adapters.md`
 - [ ] T002 Verify the skills.sh catalogue/search surface and the `npx skills` / `gh skill` install side effects worth importing after — `docs/research/host-adapters.md`
 - [ ] T003 Finalize the canonical tree-hash rules, including the volatile-file exclusion list and CRLF/LF normalization — `docs/research/host-adapters.md`
-- [ ] T004 Check npm package-name availability for the working title and record the chosen binary name — `docs/research/host-adapters.md`
+- [x] T004 Check npm package-name availability for the working title and record the chosen binary name — `docs/research/host-adapters.md`
 
 ### Phase 1: Engine skeleton and machine state
 
@@ -246,3 +246,9 @@ phase before Phase 3 writes anything outside fixture directories.
   `format:check`, `lint`, `typecheck`, and `build` all pass; 169 packages
   installed, 0 vulnerabilities. No test script/runner yet (gap, Phase 1).
   Files staged (20) but not committed — first commit awaits explicit opt-in.
+- 2026-12-15: Name adopted (T004 satisfied). Brand name is **Prism** — one
+  canonical Library beam split into a distinct, tailored spectrum per Agent
+  Host. Package and binary name is `prismctl` (checked free on npm
+  2026-12-15; registration not yet claimed, publish remains Phase 7/T031).
+  `package.json`, CLI help text, README, and glossary title updated; spec
+  and plan filenames keep the `skills-manager` slug for link stability.
