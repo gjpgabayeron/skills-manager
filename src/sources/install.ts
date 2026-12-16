@@ -23,13 +23,17 @@ import {
   scanSkillFolder,
   type SecurityScanResult,
 } from "../core/security-flags.js";
-import { appendJournalEntry } from "../state/journal.js";
+import {
+  appendJournalEntry,
+  readJournalEntries,
+  type JournalEntry,
+} from "../state/journal.js";
 import {
   ensureDataLayout,
   snapshotDirForHash,
   type StatePaths,
 } from "../state/paths.js";
-import { acquireSkillLock } from "../state/skill-lock.js";
+import { acquireSkillLock, isProcessAlive } from "../state/skill-lock.js";
 import type { SkillSourceKind } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -233,11 +237,45 @@ export async function copyPristine(
  * and a fresh copy is staged, verified, then renamed into place — a
  * snapshot directory is never observable in a partial state.
  */
+const STAGING_SUFFIX = /^(\d+)-\d+$/;
+
+/** Pid encoded in a staging entry suffix (`-<pid>-<timestamp>`), if any. */
+function stagingPid(entry: string, prefix: string): number | null {
+  if (!entry.startsWith(prefix)) return null;
+  const match = STAGING_SUFFIX.exec(entry.slice(prefix.length));
+  if (!match) return null;
+  const pid = Number(match[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+/**
+ * Removes staging directories under `dir` whose name starts with `prefix`
+ * and whose encoded owning pid no longer exists. Live pids are skipped so an
+ * in-progress writer is never disturbed.
+ */
+export async function cleanupStaleStaging(
+  dir: string,
+  prefix: string,
+): Promise<void> {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const pid = stagingPid(entry, prefix);
+    if (pid === null || pid === process.pid || isProcessAlive(pid)) continue;
+    await rm(join(dir, entry), { recursive: true, force: true });
+  }
+}
+
 export async function ensureVerifiedSnapshot(
   sourceDir: string,
   snapshotDir: string,
   expectedHash: string,
 ): Promise<void> {
+  await cleanupStaleStaging(dirname(snapshotDir), `${expectedHash}.staging-`);
   const exists = await stat(snapshotDir).then(
     (info) => info.isDirectory(),
     () => false,
@@ -344,6 +382,55 @@ async function copyLibraryStaged(
   }
 }
 
+interface DanglingStartedState {
+  state: "none" | "matching" | "superseded";
+  previousHash?: unknown;
+}
+
+/**
+ * Classifies the latest `<operation>-started` intent for this skill against
+ * the journal: no dangling intent, a dangling intent for the same target
+ * hash (resume without appending another), or a dangling intent for a
+ * different hash (superseded by a new intent).
+ */
+async function danglingStartedState(
+  paths: StatePaths,
+  name: string,
+  operation: string,
+  hash: string,
+): Promise<DanglingStartedState> {
+  let entries: JournalEntry[];
+  try {
+    entries = await readJournalEntries(paths);
+  } catch {
+    return { state: "none" };
+  }
+  const startedType = `${operation}-started`;
+  let lastIndex = -1;
+  let lastHash: unknown;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] ?? {};
+    if (entry["type"] === startedType && entry["name"] === name) {
+      lastIndex = i;
+      lastHash = entry["hash"];
+    }
+  }
+  if (lastIndex < 0) return { state: "none" };
+  for (let i = lastIndex + 1; i < entries.length; i += 1) {
+    const entry = entries[i] ?? {};
+    if (
+      entry["type"] === operation &&
+      entry["name"] === name &&
+      entry["hash"] === lastHash
+    ) {
+      return { state: "none" };
+    }
+  }
+  return lastHash === hash
+    ? { state: "matching" }
+    : { state: "superseded", previousHash: lastHash };
+}
+
 /**
  * Snapshots a fetched/placed skill as a pristine base and imports it into
  * the Library (unplaced). Refuses to overwrite a different-content Library
@@ -359,6 +446,7 @@ export async function importFetchedSkill(
     const hash = (await hashTree(sourceDir)).hash;
     const libraryPath = join(libraryDir, name);
     const snapshotDir = snapshotDirForHash(paths, hash);
+    await cleanupStaleStaging(dirname(libraryPath), `.${name}.staging-`);
 
     let alreadyInstalled = false;
     const existing = await lstat(libraryPath).catch((error: unknown) => {
@@ -374,6 +462,11 @@ export async function importFetchedSkill(
     });
     if (existing) {
       if (!existing.isDirectory()) {
+        await journalInstallRefusal(paths, {
+          name,
+          reason: "library-path-not-directory",
+          libraryPath,
+        });
         throw new Error(
           `library path for "${name}" exists and is not a directory: ${libraryPath}`,
         );
@@ -382,6 +475,13 @@ export async function importFetchedSkill(
       if (existingHash === hash) {
         alreadyInstalled = true;
       } else {
+        await journalInstallRefusal(paths, {
+          name,
+          reason: "library-exists-different",
+          libraryPath,
+          existingHash,
+          hash,
+        });
         throw new Error(
           `library already contains "${name}" with different content; refusing to overwrite`,
         );
@@ -389,24 +489,58 @@ export async function importFetchedSkill(
     }
 
     await ensureDataLayout(paths);
-    await ensureVerifiedSnapshot(sourceDir, snapshotDir, hash);
+    try {
+      await ensureVerifiedSnapshot(sourceDir, snapshotDir, hash);
+    } catch (error) {
+      await journalInstallRefusal(paths, {
+        name,
+        reason: "snapshot-failed",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
     if (!alreadyInstalled) {
       const rawOperation = input.journalEntry["type"];
       const operation =
         typeof rawOperation === "string" && rawOperation.length > 0
           ? rawOperation
           : "install";
-      await appendJournalEntry(paths, {
-        type: `${operation}-started`,
-        name,
-        hash,
-        snapshotDir,
-        libraryPath,
-        ...(input.journalEntry["sourceKind"] !== undefined
-          ? { sourceKind: input.journalEntry["sourceKind"] }
-          : {}),
-      });
-      await copyLibraryStaged(sourceDir, libraryPath, name, hash);
+      const intent = await danglingStartedState(paths, name, operation, hash);
+      if (intent.state === "superseded") {
+        try {
+          await appendJournalEntry(paths, {
+            type: `${operation}-reconciled`,
+            name,
+            hash,
+            previousHash: intent.previousHash,
+            reason: "dangling-intent-superseded",
+          });
+        } catch {
+          // Best-effort reconstruction aid only.
+        }
+      }
+      if (intent.state !== "matching") {
+        await appendJournalEntry(paths, {
+          type: `${operation}-started`,
+          name,
+          hash,
+          snapshotDir,
+          libraryPath,
+          ...(input.journalEntry["sourceKind"] !== undefined
+            ? { sourceKind: input.journalEntry["sourceKind"] }
+            : {}),
+        });
+      }
+      try {
+        await copyLibraryStaged(sourceDir, libraryPath, name, hash);
+      } catch (error) {
+        await journalInstallRefusal(paths, {
+          name,
+          reason: "copy-failed",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
     }
 
     await appendJournalEntry(paths, {

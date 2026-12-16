@@ -19,6 +19,9 @@ export interface SkillInventoryEntry {
   warnings: string[];
 }
 
+/** Library staging directories (`.name.staging-pid-time`) are never skills. */
+const STAGING_DIR_NAME = /^\..+\.staging-\d+-\d+$/;
+
 async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
@@ -52,6 +55,7 @@ export async function scanLibrary(
   const dirents = await readdir(libraryRoot, { withFileTypes: true });
   const entries: SkillInventoryEntry[] = [];
   for (const dirent of dirents) {
+    if (STAGING_DIR_NAME.test(dirent.name)) continue;
     const childPath = join(libraryRoot, dirent.name);
     if (!(await isDirectory(childPath))) continue;
     const result = await hashTree(childPath);

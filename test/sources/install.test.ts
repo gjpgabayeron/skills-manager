@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   access,
@@ -15,7 +15,10 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { hashTree } from "../../src/core/hash.js";
-import { readJournalEntries } from "../../src/state/journal.js";
+import {
+  appendJournalEntry,
+  readJournalEntries,
+} from "../../src/state/journal.js";
 import { getStatePaths } from "../../src/state/paths.js";
 import { importDelegatedInstall } from "../../src/sources/delegated.js";
 import { installSkill } from "../../src/sources/install.js";
@@ -25,6 +28,12 @@ const execFileAsync = promisify(execFile);
 async function put(path: string, content: string): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, content);
+}
+
+function deadProcessPid(): number {
+  const child = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(typeof child.pid, "number");
+  return child.pid;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -331,6 +340,112 @@ test("concurrent install for the same skill is refused by the lock", async () =>
     assert.equal(await exists(join(libraryDir, "alpha")), false);
     await rm(lockDir, { recursive: true, force: true });
     await installSkill({ spec: source, libraryDir, paths });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("conflict refusals are journaled as install-refused", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-refuse-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+    await mkdir(libraryDir, { recursive: true });
+    await put(join(libraryDir, "alpha"), "a file\n");
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /not a directory/,
+    );
+    await rm(join(libraryDir, "alpha"));
+    await put(join(libraryDir, "alpha", "SKILL.md"), "# Other\n");
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /refusing to overwrite/,
+    );
+    const reasons = (await readJournalEntries(paths))
+      .filter((e) => e["type"] === "install-refused" && e["name"] === "alpha")
+      .map((e) => e["reason"]);
+    assert.ok(reasons.includes("library-path-not-directory"));
+    assert.ok(reasons.includes("library-exists-different"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("dangling started intents are reconciled and stale staging cleaned", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-reconcile-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+    const hash = (await hashTree(source)).hash;
+    const dead = deadProcessPid();
+
+    await mkdir(libraryDir, { recursive: true });
+    const libraryStaging = join(
+      libraryDir,
+      `.alpha.staging-${String(dead)}-1000`,
+    );
+    await put(join(libraryStaging, "partial.txt"), "partial\n");
+    await mkdir(paths.snapshotsDir, { recursive: true });
+    const snapshotStaging = join(
+      paths.snapshotsDir,
+      `${hash}.staging-${String(dead)}-1000`,
+    );
+    await put(join(snapshotStaging, "partial.txt"), "partial\n");
+    await appendJournalEntry(paths, {
+      type: "install-started",
+      name: "alpha",
+      hash,
+    });
+
+    await installSkill({ spec: source, libraryDir, paths });
+
+    const journal = await readJournalEntries(paths);
+    assert.equal(
+      journal.filter(
+        (e) => e["type"] === "install-started" && e["name"] === "alpha",
+      ).length,
+      1,
+    );
+    assert.equal(
+      journal.filter((e) => e["type"] === "install" && e["name"] === "alpha")
+        .length,
+      1,
+    );
+    assert.equal(await exists(libraryStaging), false);
+    assert.equal(await exists(snapshotStaging), false);
+    assert.equal(await exists(join(libraryDir, "alpha", "SKILL.md")), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a stale lock whose owner pid is dead is reclaimed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-stalelock-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+    const dead = deadProcessPid();
+    const lockKey = createHash("sha256")
+      .update("alpha")
+      .digest("hex")
+      .slice(0, 16);
+    const lockDir = join(paths.dataDir, `.update-${lockKey}.lock`);
+    await mkdir(lockDir, { recursive: true });
+    await put(
+      join(lockDir, "owner.json"),
+      JSON.stringify({
+        pid: dead,
+        name: "alpha",
+        startedAt: "2020-01-01T00:00:00.000Z",
+      }),
+    );
+    await installSkill({ spec: source, libraryDir, paths });
+    assert.equal(await exists(join(libraryDir, "alpha", "SKILL.md")), true);
+    assert.equal(await exists(lockDir), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
