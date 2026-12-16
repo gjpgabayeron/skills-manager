@@ -34,7 +34,12 @@ export type ImportActionKind = "adopt" | "already-managed" | "conflict";
 export interface ImportProvenance {
   source?: string;
   sourceType?: string;
+  sourceUrl?: string;
+  ref?: string;
   commit?: string;
+  skillPath?: string;
+  via?: string;
+  version?: string;
   folderHash?: string;
   folderHashKind?: string;
   manual: boolean;
@@ -93,7 +98,16 @@ async function discoverInRoot(
       let targetStat;
       try {
         targetStat = await stat(childPath);
-      } catch {
+      } catch (error) {
+        const code =
+          typeof error === "object" && error !== null && "code" in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
+          throw new Error(`failed to inspect link ${childPath}`, {
+            cause: error,
+          });
+        }
         discovered.push({
           name: dirent.name,
           path: childPath,
@@ -154,16 +168,53 @@ export async function scanHostPlacements(
   return all;
 }
 
+/**
+ * Finds the lock entry that can be attributed to one agreed revision.
+ * A conflict (multiple distinct hashes) has no single revision, so it
+ * never borrows a name-only lock attribution. `computed-hash` entries are
+ * comparable to our content hash and must match it exactly; a
+ * `github-tree-sha` entry uses a different algorithm and is only matched
+ * by name (recorded as pin provenance, never as identity proof).
+ */
+function lockForRevision(
+  name: string,
+  hash: string,
+  lockEntries: readonly UpstreamLockEntry[] | undefined,
+): UpstreamLockEntry | undefined {
+  const candidates = (lockEntries ?? []).filter((entry) => entry.name === name);
+  const exact = candidates.find(
+    (entry) =>
+      entry.folderHashKind === "computed-hash" && entry.folderHash === hash,
+  );
+  if (exact !== undefined) return exact;
+  const hasComparable = candidates.some(
+    (entry) => entry.folderHashKind === "computed-hash",
+  );
+  if (hasComparable) return undefined;
+  return candidates.find(
+    (entry) =>
+      entry.folderHashKind === "github-tree-sha" ||
+      entry.folderHashKind === undefined,
+  );
+}
+
 function provenanceFor(
   name: string,
+  hashes: readonly string[],
   lockEntries: readonly UpstreamLockEntry[] | undefined,
 ): ImportProvenance {
-  const lock = lockEntries?.find((entry) => entry.name === name);
+  if (hashes.length !== 1) return { manual: true };
+  const lock = lockForRevision(name, hashes[0] as string, lockEntries);
   if (lock === undefined) return { manual: true };
   const provenance: ImportProvenance = { manual: false };
   if (lock.source !== undefined) provenance.source = lock.source;
   if (lock.sourceType !== undefined) provenance.sourceType = lock.sourceType;
+  if (lock.sourceUrl !== undefined) provenance.sourceUrl = lock.sourceUrl;
+  if (lock.ref !== undefined) provenance.ref = lock.ref;
   if (lock.commit !== undefined) provenance.commit = lock.commit;
+  if (lock.skillPath !== undefined) provenance.skillPath = lock.skillPath;
+  if (lock.via !== undefined) provenance.via = lock.via;
+  if (lock.version !== undefined) provenance.version = lock.version;
   if (lock.folderHash !== undefined) provenance.folderHash = lock.folderHash;
   if (lock.folderHashKind !== undefined) {
     provenance.folderHashKind = lock.folderHashKind;
@@ -206,10 +257,11 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
   const items: ImportPlanItem[] = [];
   for (const [name, locations] of byName) {
     // Dedupe identical physical paths (Library folder also seen as a
-    // host placement): keep the Library facet, it carries no host noise.
+    // host placement, including through a link resolving to it): keep the
+    // Library facet, it carries no host noise.
     const deduped = new Map<string, DiscoveredSkill>();
     for (const location of locations) {
-      const key = location.path;
+      const key = location.targetPath ?? location.path;
       const existing = deduped.get(key);
       if (
         existing === undefined ||
@@ -231,16 +283,27 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     const hasBroken = uniqueLocations.some(
       (location) => location.brokenLink === true,
     );
-    const provenance = provenanceFor(name, input.lockEntries);
+    const hasNullHash = uniqueLocations.some(
+      (location) => location.hash === null,
+    );
+    const provenance = provenanceFor(name, hashes, input.lockEntries);
 
     let action: ImportActionKind;
     let reason: string;
-    if (hashes.length > 1 || hasBroken) {
+    if (hashes.length > 1 || hasBroken || hasNullHash) {
       action = "conflict";
-      reason = hasBroken
-        ? "broken link placement needs attention"
-        : "same name, diverged content — distinct revisions, never merged";
-    } else if (hashes.length === 1 && managed.has(hashes[0] ?? "")) {
+      const reasons: string[] = [];
+      if (hashes.length > 1) {
+        reasons.push(
+          "same name, diverged content — distinct revisions, never merged",
+        );
+      }
+      if (hasBroken) reasons.push("broken link placement needs attention");
+      if (hasNullHash && !hasBroken) {
+        reasons.push("placement has no computed content hash");
+      }
+      reason = reasons.join("; ");
+    } else if (hashes.length === 1 && managed.has(hashes[0] as string)) {
       action = "already-managed";
       reason = "revision already recorded by the manager";
     } else {
@@ -256,7 +319,10 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     items.push({
       name,
       action,
-      hash: hashes.length === 1 ? (hashes[0] ?? null) : null,
+      hash:
+        action !== "conflict" && hashes.length === 1
+          ? (hashes[0] ?? null)
+          : null,
       hashes,
       locations: uniqueLocations,
       provenance,

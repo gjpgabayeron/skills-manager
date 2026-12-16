@@ -8,11 +8,20 @@ import {
   scanHostPlacements,
   type ImportPlan,
 } from "../../core/import-plan.js";
-import { readGlobalSkillLock } from "../../core/locks.js";
+import {
+  readGlobalSkillLock,
+  readProjectSkillsLock,
+} from "../../core/locks.js";
 import { scanLibrary } from "../../core/scan.js";
 import { hostRootDescriptors } from "../../hosts/registry.js";
+import { readJournalEntries } from "../../state/journal.js";
 import { UsageError } from "../args.js";
-import { defaultHomeDir, resolveLibraryDir, style } from "../context.js";
+import {
+  defaultHomeDir,
+  getPaths,
+  resolveLibraryDir,
+  style,
+} from "../context.js";
 import { emitFrame, formatImportHuman } from "../format.js";
 import { withSpinner } from "../style.js";
 
@@ -45,9 +54,21 @@ export function importCommand(): Command {
       const library = resolveLibraryDir(homeDir, options.library);
       const prepareImport = async (): Promise<ImportPlan> => {
         const libraryEntries = await scanLibrary(library);
-        const lock = await readGlobalSkillLock(
+        const globalLock = await readGlobalSkillLock(
           join(homeDir, ".agents", ".skill-lock.json"),
         );
+        const projectLock =
+          options.project === undefined
+            ? null
+            : await readProjectSkillsLock(
+                join(options.project, "skills-lock.json"),
+              );
+        // Project lock entries take precedence over global entries for the
+        // same name (the project pin is the more specific provenance).
+        const lockEntries = [
+          ...(projectLock?.entries ?? []),
+          ...(globalLock?.entries ?? []),
+        ];
         const placements = await scanHostPlacements(
           hostRootDescriptors({
             homeDir,
@@ -56,10 +77,25 @@ export function importCommand(): Command {
               : { projectDir: options.project }),
           }),
         );
+        const managedHashes = new Set<string>();
+        for (const entry of await readJournalEntries(getPaths())) {
+          const type = entry["type"];
+          const hash = entry["hash"];
+          if (
+            (type === "install" ||
+              type === "delegated-import" ||
+              type === "update" ||
+              type === "fork-adopt") &&
+            typeof hash === "string"
+          ) {
+            managedHashes.add(hash);
+          }
+        }
         return buildImportPlan({
           libraryEntries,
           placements,
-          lockEntries: lock?.entries ?? [],
+          managedHashes,
+          lockEntries,
         });
       };
       const plan = options.json

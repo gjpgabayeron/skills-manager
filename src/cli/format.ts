@@ -51,7 +51,11 @@ export function formatImportHuman(plan: ImportPlan): string {
   const rows = plan.items.map((item) => [
     item.name,
     item.action,
-    item.hash === null ? "diverged" : item.hash.slice(0, 12),
+    item.hash !== null
+      ? item.hash.slice(0, 12)
+      : item.hashes.length > 1
+        ? "diverged"
+        : "unresolved",
     `locations=${String(item.locations.length)}`,
     item.provenance.manual ? "manual" : "locked",
   ]);
@@ -69,6 +73,25 @@ export function formatImportHuman(plan: ImportPlan): string {
   plan.items.forEach((item, i) => {
     lines.push(tableLines[i] ?? "");
     lines.push(`  ${item.reason}`);
+    if (
+      item.action === "conflict" ||
+      item.locations.length > 1 ||
+      item.hashes.length > 1
+    ) {
+      for (const location of item.locations) {
+        const hashText =
+          location.hash !== null
+            ? location.hash.slice(0, 12)
+            : location.brokenLink === true
+              ? "broken-link"
+              : "unresolved";
+        const facetParts: string[] = [location.kind];
+        if (location.hostId !== undefined) facetParts.push(location.hostId);
+        if (location.scope !== undefined) facetParts.push(location.scope);
+        const facet = facetParts.join("/");
+        lines.push(`    - ${location.path} (${facet}) ${hashText}`);
+      }
+    }
   });
   return `${lines.join("\n")}\n`;
 }

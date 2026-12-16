@@ -188,3 +188,146 @@ test("a broken link placement is a conflict needing attention", async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("a null-hash placement without brokenLink is a conflict, never adopt", () => {
+  const plan = buildImportPlan({
+    libraryEntries: [],
+    placements: [
+      {
+        name: "orphan",
+        path: "/host/skills/orphan",
+        hash: null,
+        kind: "folder",
+        root: "/host/skills",
+      },
+    ],
+  });
+  assert.equal(plan.items[0]?.action, "conflict");
+  assert.equal(plan.items[0]?.hash, null);
+  assert.match(plan.items[0]?.reason ?? "", /no computed content hash/);
+  assert.equal(plan.summary.adopt, 0);
+});
+
+test("conflict reasons combine divergence and broken-link causes", () => {
+  const plan = buildImportPlan({
+    libraryEntries: [],
+    placements: [
+      {
+        name: "mixed",
+        path: "/host/a/mixed",
+        hash: "a".repeat(64),
+        kind: "folder",
+        root: "/host/a",
+      },
+      {
+        name: "mixed",
+        path: "/host/b/mixed",
+        hash: "b".repeat(64),
+        kind: "folder",
+        root: "/host/b",
+      },
+      {
+        name: "mixed",
+        path: "/host/c/mixed",
+        hash: null,
+        kind: "linked",
+        root: "/host/c",
+        brokenLink: true,
+      },
+    ],
+  });
+  const item = plan.items[0];
+  assert.equal(item?.action, "conflict");
+  assert.match(item?.reason ?? "", /diverged content/);
+  assert.match(item?.reason ?? "", /broken link/);
+});
+
+test("lock provenance matches comparable revisions, not names of conflicts", () => {
+  const hashA = "a".repeat(64);
+  const hashB = "b".repeat(64);
+  const baseLocation = {
+    name: "skill-a",
+    path: "/lib/skill-a",
+    hash: hashA,
+    kind: "library" as const,
+    root: "/lib/skill-a",
+  };
+  const matchingLock = {
+    name: "skill-a",
+    source: "github:owner/repo",
+    sourceType: "github",
+    sourceUrl: "https://github.com/owner/repo",
+    ref: "main",
+    commit: "abc1234",
+    skillPath: "skills/a",
+    folderHash: hashA,
+    folderHashKind: "computed-hash" as const,
+  };
+
+  const matched = buildImportPlan({
+    libraryEntries: [],
+    placements: [baseLocation],
+    lockEntries: [matchingLock],
+  });
+  assert.equal(matched.items[0]?.provenance.manual, false);
+  assert.equal(matched.items[0]?.provenance.sourceUrl, matchingLock.sourceUrl);
+  assert.equal(matched.items[0]?.provenance.ref, "main");
+  assert.equal(matched.items[0]?.provenance.skillPath, "skills/a");
+
+  const mismatched = buildImportPlan({
+    libraryEntries: [],
+    placements: [baseLocation],
+    lockEntries: [
+      {
+        ...matchingLock,
+        folderHash: hashB,
+      },
+    ],
+  });
+  assert.equal(mismatched.items[0]?.provenance.manual, true);
+
+  const conflict = buildImportPlan({
+    libraryEntries: [],
+    placements: [
+      baseLocation,
+      {
+        name: "skill-a",
+        path: "/host/skill-a",
+        hash: hashB,
+        kind: "folder",
+        root: "/host",
+      },
+    ],
+    lockEntries: [matchingLock],
+  });
+  assert.equal(conflict.items[0]?.action, "conflict");
+  assert.equal(conflict.items[0]?.provenance.manual, true);
+});
+
+test("location dedupe keys on physical target, keeping the Library facet", () => {
+  const libraryHash = "c".repeat(64);
+  const plan = buildImportPlan({
+    libraryEntries: [
+      {
+        name: "linked-skill",
+        path: "/lib/linked-skill",
+        hash: libraryHash,
+        fileCount: 1,
+        ignoredVolatile: [],
+        warnings: [],
+      },
+    ],
+    placements: [
+      {
+        name: "linked-skill",
+        path: "/home/.claude/skills/linked-skill",
+        hash: libraryHash,
+        kind: "linked",
+        targetPath: "/lib/linked-skill",
+        root: "/home/.claude/skills",
+      },
+    ],
+  });
+  assert.equal(plan.items[0]?.locations.length, 1);
+  assert.equal(plan.items[0]?.locations[0]?.kind, "library");
+});

@@ -14,7 +14,24 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { hashTree } from "../../src/core/hash.js";
 import type { ImportPlan } from "../../src/core/import-plan.js";
+import { appendJournalEntry } from "../../src/state/journal.js";
+import { getStatePaths } from "../../src/state/paths.js";
+
+interface CliResult {
+  stdout: string;
+  stderr: string;
+}
+
+async function runCli(args: string[], dataDir: string): Promise<CliResult> {
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    [cliPath, ...args],
+    { env: { ...process.env, PRISMCTL_HOME: dataDir } },
+  );
+  return { stdout, stderr };
+}
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../../src/cli.js", import.meta.url));
@@ -106,5 +123,108 @@ test("cli import --apply is refused until Phase 3", async () => {
     );
   } finally {
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("cli import wires managed hashes from the journal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-managed-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const skillDir = join(home, ".agents", "skills", "managed-skill");
+    await put(join(skillDir, "SKILL.md"), "# managed\n");
+    const hash = (await hashTree(skillDir)).hash;
+    await appendJournalEntry(getStatePaths(dataDir), {
+      type: "install",
+      name: "managed-skill",
+      hash,
+    });
+
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    assert.equal(plan.summary.alreadyManaged, 1);
+    assert.equal(plan.items[0]?.action, "already-managed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import reads project lock provenance ahead of the global lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-project-lock-"));
+  const home = join(root, "home");
+  const project = join(root, "project");
+  const dataDir = join(root, "data");
+  try {
+    const skillDir = join(home, ".agents", "skills", "proj-skill");
+    await put(join(skillDir, "SKILL.md"), "# proj\n");
+    const hash = (await hashTree(skillDir)).hash;
+    await put(
+      join(home, ".agents", ".skill-lock.json"),
+      JSON.stringify({
+        version: 3,
+        skills: {
+          "proj-skill": { source: "global-source", commit: "old" },
+        },
+      }),
+    );
+    await put(
+      join(project, "skills-lock.json"),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          "proj-skill": {
+            source: "github:owner/repo",
+            sourceType: "github",
+            sourceUrl: "https://github.com/owner/repo",
+            ref: "main",
+            commit: "abc1234",
+            skillPath: "skills/proj",
+            computedHash: hash,
+          },
+        },
+      }),
+    );
+
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--project", project, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    const item = plan.items.find((entry) => entry.name === "proj-skill");
+    assert.equal(item?.provenance.manual, false);
+    assert.equal(item?.provenance.source, "github:owner/repo");
+    assert.equal(item?.provenance.ref, "main");
+    assert.equal(item?.provenance.sourceUrl, "https://github.com/owner/repo");
+    assert.equal(item?.provenance.skillPath, "skills/proj");
+    assert.equal(item?.provenance.folderHashKind, "computed-hash");
+    assert.equal(item?.provenance.folderHash, hash);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import human preview lists per-location paths and revision hashes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-human-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const librarySkill = join(home, ".agents", "skills", "conflict-skill");
+    const hostSkill = join(home, ".codex", "skills", "conflict-skill");
+    await put(join(librarySkill, "SKILL.md"), "# library version\n");
+    await put(join(hostSkill, "SKILL.md"), "# host version\n");
+    const libraryHash = (await hashTree(librarySkill)).hash;
+    const hostHash = (await hashTree(hostSkill)).hash;
+
+    const { stdout } = await runCli(["import", "--home", home], dataDir);
+    assert.match(stdout, /diverged/);
+    assert.ok(stdout.includes(librarySkill));
+    assert.ok(stdout.includes(hostSkill));
+    assert.ok(stdout.includes(libraryHash.slice(0, 12)));
+    assert.ok(stdout.includes(hostHash.slice(0, 12)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
