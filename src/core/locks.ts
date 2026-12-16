@@ -34,6 +34,9 @@ export interface UpstreamLockEntry {
   sourceBaseUrl?: string;
   wellKnownDigest?: string;
   installMode?: string;
+  /** Researched field with an unverified shape; preserved verbatim. */
+  subagents?: unknown;
+  eveHash?: string;
 }
 
 export interface ParsedLock {
@@ -47,13 +50,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function optionalString(
+  entryName: string,
   record: Record<string, unknown>,
   field: string,
 ): string | undefined {
   const value = record[field];
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
-    throw new Error(`lock entry field '${field}' must be a string`);
+    throw new Error(
+      `lock entry '${entryName}' field '${field}' must be a string`,
+    );
   }
   return value;
 }
@@ -70,7 +76,7 @@ function parseEntry(
   const hashField =
     kind === "computed-hash" ? "computedHash" : "skillFolderHash";
   const fields: Array<
-    [Exclude<keyof UpstreamLockEntry, "folderHashKind">, string]
+    [Exclude<keyof UpstreamLockEntry, "folderHashKind" | "subagents">, string]
   > = [
     ["source", "source"],
     ["sourceType", "sourceType"],
@@ -87,46 +93,75 @@ function parseEntry(
     ["sourceBaseUrl", "sourceBaseUrl"],
     ["wellKnownDigest", "wellKnownDigest"],
     ["installMode", "installMode"],
+    ["eveHash", "eveHash"],
   ];
   for (const [key, field] of fields) {
-    const value = optionalString(raw, field);
+    const value = optionalString(name, raw, field);
     if (value !== undefined) entry[key] = value;
   }
-  const folderHash = optionalString(raw, hashField);
-  if (folderHash !== undefined) {
-    entry.folderHash = folderHash;
-    entry.folderHashKind = kind;
+  const subagents = raw["subagents"];
+  if (subagents !== undefined) entry.subagents = subagents;
+  const folderHash = optionalString(name, raw, hashField);
+  if (folderHash === undefined || folderHash.trim().length === 0) {
+    throw new Error(
+      `lock entry '${name}' is missing required non-empty '${hashField}'`,
+    );
   }
+  entry.folderHash = folderHash;
+  entry.folderHashKind = kind;
   return entry;
 }
 
-function parseLockRoot(input: unknown, kind: FolderHashKind): ParsedLock {
+function parseLockRoot(
+  input: unknown,
+  kind: FolderHashKind,
+  expectedVersion: number,
+): ParsedLock {
   if (!isRecord(input)) {
     throw new Error("lock file must contain a JSON object");
   }
-  const version =
-    typeof input["version"] === "number" ? input["version"] : null;
+  const rawVersion = input["version"];
+  if (typeof rawVersion !== "number" || !Number.isInteger(rawVersion)) {
+    throw new Error(
+      `lock file version must be an integer (expected ${String(expectedVersion)})`,
+    );
+  }
+  if (rawVersion !== expectedVersion) {
+    throw new Error(
+      `unsupported lock file version ${String(rawVersion)} (expected ${String(expectedVersion)})`,
+    );
+  }
   const skillsRaw = input["skills"];
-  const skills = isRecord(skillsRaw) ? skillsRaw : input;
-  const entries = Object.entries(skills)
-    .filter(([key]) => key !== "version" && key !== "lastSelectedAgents")
-    .map(([name, raw]) => parseEntry(name, raw, kind));
-  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (!isRecord(skillsRaw)) {
+    throw new Error("lock file 'skills' must be an object");
+  }
+  const entries = Object.entries(skillsRaw)
+    .map(([name, raw]) => parseEntry(name, raw, kind))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const agentsRaw = input["lastSelectedAgents"];
-  const lastSelectedAgents = Array.isArray(agentsRaw)
-    ? agentsRaw.filter((value): value is string => typeof value === "string")
-    : [];
-  return { version, entries, lastSelectedAgents };
+  let lastSelectedAgents: string[] = [];
+  if (agentsRaw !== undefined) {
+    if (
+      !Array.isArray(agentsRaw) ||
+      !agentsRaw.every((value): value is string => typeof value === "string")
+    ) {
+      throw new Error(
+        "lock file 'lastSelectedAgents' must be an array of strings",
+      );
+    }
+    lastSelectedAgents = [...agentsRaw];
+  }
+  return { version: rawVersion, entries, lastSelectedAgents };
 }
 
 /** Parse the global lock (`~/.agents/.skill-lock.json`, v3). */
 export function parseGlobalSkillLock(input: unknown): ParsedLock {
-  return parseLockRoot(input, "github-tree-sha");
+  return parseLockRoot(input, "github-tree-sha", 3);
 }
 
 /** Parse the project lock (`skills-lock.json`, v2). */
 export function parseProjectSkillsLock(input: unknown): ParsedLock {
-  return parseLockRoot(input, "computed-hash");
+  return parseLockRoot(input, "computed-hash", 2);
 }
 
 async function readLockFile(
@@ -169,11 +204,4 @@ export function readProjectSkillsLock(
   path: string,
 ): Promise<ParsedLock | null> {
   return readLockFile(path, parseProjectSkillsLock);
-}
-
-export function findLockEntry(
-  lock: ParsedLock | null,
-  name: string,
-): UpstreamLockEntry | undefined {
-  return lock?.entries.find((entry) => entry.name === name);
 }
