@@ -41,6 +41,27 @@ async function put(path: string, content: string): Promise<void> {
   await writeFile(path, content);
 }
 
+async function writeReceiptFile(
+  paths: ReturnType<typeof getStatePaths>,
+  receiptId: string,
+  entries: unknown[],
+  status: "complete" | "partial" = "complete",
+): Promise<void> {
+  await mkdir(paths.receiptsDir, { recursive: true });
+  await writeFile(
+    join(paths.receiptsDir, `${receiptId}.json`),
+    JSON.stringify({
+      version: 1,
+      id: receiptId,
+      ts: "2026-12-16T00:00:00.000Z",
+      scope: "global",
+      status,
+      warnings: [],
+      entries,
+    }),
+  );
+}
+
 async function treeDigest(root: string): Promise<string> {
   const lines: string[] = [];
   async function walk(dir: string, rel: string): Promise<void> {
@@ -250,6 +271,185 @@ test("cli import reads project lock provenance ahead of the global lock", async 
     assert.equal(item?.provenance.skillPath, "skills/proj");
     assert.equal(item?.provenance.folderHashKind, "computed-hash");
     assert.equal(item?.provenance.folderHash, hash);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import ignores non-created and no-op receipt entries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-receipt-noop-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const noopDir = join(home, ".agents", "skills", "noop-skill");
+    const failedDir = join(home, ".agents", "skills", "failed-skill");
+    await put(join(noopDir, "SKILL.md"), "# noop\n");
+    await put(join(failedDir, "SKILL.md"), "# failed\n");
+    const noopHash = (await hashTree(noopDir)).hash;
+    const failedHash = (await hashTree(failedDir)).hash;
+    const paths = getStatePaths(dataDir);
+    await writeReceiptFile(paths, "receipt-noop", [
+      {
+        name: "noop-skill",
+        host: "claude",
+        scope: "global",
+        mode: "link",
+        action: "no-op",
+        targetPath: "/tmp/noop-place",
+        sourcePath: "/tmp/source",
+        revisionHash: noopHash,
+        before: { kind: "link", hash: noopHash },
+        after: { kind: "link", hash: noopHash },
+        created: false,
+      },
+    ]);
+    await writeReceiptFile(
+      paths,
+      "receipt-failed",
+      [
+        {
+          name: "failed-skill",
+          host: "claude",
+          scope: "global",
+          mode: "link",
+          action: "link",
+          targetPath: "/tmp/failed-place",
+          sourcePath: "/tmp/source",
+          revisionHash: failedHash,
+          before: { kind: "absent" },
+          after: { kind: "absent" },
+          created: false,
+        },
+      ],
+      "partial",
+    );
+
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    assert.equal(plan.summary.alreadyManaged, 0);
+    assert.equal(plan.summary.adopt, 2);
+    assert.deepEqual(
+      plan.items.map((item) => item.action),
+      ["adopt", "adopt"],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import ignores rolled-back receipt entries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-receipt-rollback-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const removedDir = join(home, ".agents", "skills", "removed-skill");
+    const legacyDir = join(home, ".agents", "skills", "legacy-skill");
+    await put(join(removedDir, "SKILL.md"), "# removed\n");
+    await put(join(legacyDir, "SKILL.md"), "# legacy\n");
+    const removedHash = (await hashTree(removedDir)).hash;
+    const legacyHash = (await hashTree(legacyDir)).hash;
+    const paths = getStatePaths(dataDir);
+    await writeReceiptFile(paths, "receipt-rolled", [
+      {
+        name: "removed-skill",
+        host: "claude",
+        scope: "global",
+        mode: "link",
+        action: "link",
+        targetPath: "/tmp/removed-place",
+        sourcePath: "/tmp/source",
+        revisionHash: removedHash,
+        before: { kind: "absent" },
+        after: { kind: "link", hash: removedHash },
+        created: true,
+      },
+    ]);
+    await writeReceiptFile(paths, "receipt-legacy", [
+      {
+        name: "legacy-skill",
+        host: "claude",
+        scope: "global",
+        mode: "link",
+        action: "link",
+        targetPath: "/tmp/legacy-place",
+        sourcePath: "/tmp/source",
+        revisionHash: legacyHash,
+        before: { kind: "absent" },
+        after: { kind: "link", hash: legacyHash },
+        created: true,
+      },
+    ]);
+    await appendJournalEntry(paths, {
+      type: "rollback",
+      receiptId: "receipt-rolled",
+      removed: 1,
+      drifted: 0,
+      removedTargets: ["/tmp/removed-place"],
+    });
+    await appendJournalEntry(paths, {
+      type: "rollback",
+      receiptId: "receipt-legacy",
+      removed: 1,
+      drifted: 0,
+    });
+
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    assert.equal(plan.summary.alreadyManaged, 0);
+    assert.equal(plan.summary.adopt, 2);
+    assert.deepEqual(
+      plan.items.map((item) => item.action),
+      ["adopt", "adopt"],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import skips malformed receipts and surfaces warnings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-receipt-bad-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const skillDir = join(home, ".agents", "skills", "bad-receipt-skill");
+    await put(join(skillDir, "SKILL.md"), "# skill\n");
+    const paths = getStatePaths(dataDir);
+    await mkdir(paths.receiptsDir, { recursive: true });
+    await writeFile(
+      join(paths.receiptsDir, "bad-json.json"),
+      "{this is not json",
+    );
+    await writeReceiptFile(paths, "bad-hash", [
+      {
+        name: "bad-receipt-skill",
+        host: "claude",
+        scope: "global",
+        mode: "link",
+        action: "link",
+        targetPath: "/tmp/place",
+        sourcePath: "/tmp/source",
+        before: { kind: "absent" },
+        after: { kind: "link" },
+        created: true,
+      },
+    ]);
+
+    const { stdout, stderr } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    assert.equal(plan.summary.total, 1);
+    assert.equal(plan.items[0]?.action, "adopt");
+    assert.match(stderr, /skipping receipt bad-json:/);
+    assert.match(stderr, /skipping receipt bad-hash entry 0:/);
+    assert.match(stderr, /revisionHash is not a string/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

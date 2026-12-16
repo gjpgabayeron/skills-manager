@@ -148,6 +148,9 @@ function formatSkippedSummary(result: SecurityScanResult): string {
   if (skipped.escapingLinks > 0) {
     parts.push(`escaping-links=${String(skipped.escapingLinks)}`);
   }
+  if (skipped.unresolvableLinks > 0) {
+    parts.push(`unresolvable-links=${String(skipped.unresolvableLinks)}`);
+  }
   return parts.length > 0 ? ` · skipped: ${style.dim(parts.join(" "))}` : "";
 }
 

@@ -165,7 +165,10 @@ export function searchCommand(deps: SearchDependencies = {}): Command {
             searchGitHub(query, clientOptions),
           );
         }
-        if (attempted > 0 && results.length === 0 && errors.length > 0) {
+        // Only all-source failure is fatal; a partial result set (even an
+        // explicit zero-result success from one source) exits 0 with the
+        // per-source failures reported in stderr and JSON `errors` (SM-005).
+        if (attempted > 0 && errors.length === attempted) {
           throw new Error(errors[0]?.message ?? "search failed");
         }
         let libraryProvenance: LibraryProvenance[] = [];
@@ -211,20 +214,23 @@ export function searchCommand(deps: SearchDependencies = {}): Command {
       } else {
         for (const line of style.intro("prismctl search")) writeOut(line);
         for (const item of outcome.annotated) {
+          const library = item.library;
           const placements =
-            item.library.placements.length > 0
-              ? ` placements:${item.library.placements.join(",")}`
+            library.placements.length > 0
+              ? ` placements:${library.placements.join(",")}`
               : "";
-          const state = item.library.installed
-            ? item.library.ambiguous
-              ? `name match (ambiguous)${placements}`
-              : `installed ${(item.library.revisionHash ?? "").slice(0, 12)}${placements}`
-            : `not installed${placements}`;
-          const styled = item.library.installed
-            ? item.library.ambiguous
-              ? style.yellow(state)
-              : style.green(state)
-            : style.dim(state);
+          let state: string;
+          let styled: string;
+          if (library.match === "identity") {
+            state = `installed ${library.revisionHash.slice(0, 12)}${placements}`;
+            styled = style.green(state);
+          } else if (library.match === "name-only") {
+            state = `name match (ambiguous)${placements}`;
+            styled = style.yellow(state);
+          } else {
+            state = `not installed${placements}`;
+            styled = style.dim(state);
+          }
           writeOut(
             `${item.source}\t${item.name}\t${styled}\t${item.description ?? ""}`,
           );

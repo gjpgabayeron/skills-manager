@@ -1,12 +1,46 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { hashTree } from "../../src/core/hash.js";
+
+const execFileAsync = promisify(execFile);
 
 async function tempDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), "prismctl-hash-test-"));
+}
+
+function codedError(message: string, code: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
+function assertWrapped(
+  message: RegExp,
+  code?: string,
+): (error: unknown) => boolean {
+  return (error: unknown): boolean => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, message);
+    const cause = error.cause;
+    assert.ok(cause instanceof Error);
+    if (code !== undefined) {
+      assert.equal((cause as { code?: unknown }).code, code);
+    }
+    return true;
+  };
 }
 
 async function put(
@@ -186,6 +220,100 @@ test("broken symlinks are excluded with a broken-link warning", async () => {
   }
 });
 
+test("symlink-to-file is included and volatile-named file links are excluded", async (t) => {
+  const dir = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# hi\n");
+    await put(dir, "notes.txt", "notes\n");
+    try {
+      await symlink(join(dir, "notes.txt"), join(dir, "alias.txt"), "file");
+      await symlink(
+        join(dir, "notes.txt"),
+        join(dir, "package-lock.json"),
+        "file",
+      );
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === "EPERM" ||
+        code === "EACCES" ||
+        code === "ENOTSUP" ||
+        code === "EINVAL"
+      ) {
+        t.skip(`file symlinks unavailable on this platform: ${String(code)}`);
+        return;
+      }
+      throw error;
+    }
+    const result = await hashTree(dir);
+    const paths = result.files.map((f) => f.path);
+    assert.ok(paths.includes("notes.txt"));
+    assert.ok(paths.includes("alias.txt"));
+    assert.ok(!paths.includes("package-lock.json"));
+    assert.ok(result.ignoredVolatile.includes("package-lock.json"));
+    assert.deepEqual(result.warnings, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("mixed-kind hash warnings are sorted deterministically", async () => {
+  const dir = await tempDir();
+  const outside = await tempDir();
+  const gone = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# hi\n");
+    await mkdir(join(dir, "sub"));
+    await linkDir(outside, join(dir, "zeta"));
+    await linkDir(dir, join(dir, "sub", "loop"));
+    await linkDir(gone, join(dir, "alpha"));
+    await rm(gone, { recursive: true, force: true });
+    const result = await hashTree(dir);
+    assert.deepEqual(
+      result.files.map((f) => f.path),
+      ["SKILL.md"],
+    );
+    assert.deepEqual(result.warnings, [
+      "broken link excluded from hash: alpha",
+      "link escapes skill folder, excluded: zeta",
+      "link loop excluded from hash: sub/loop",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+    await rm(gone, { recursive: true, force: true });
+  }
+});
+
+test("special files are silently skipped", async (t) => {
+  if (process.platform === "win32") {
+    t.skip("mkfifo is not available on Windows");
+    return;
+  }
+  const dir = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# hi\n");
+    try {
+      await execFileAsync("mkfifo", [join(dir, "pipe")]);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        t.skip("mkfifo command unavailable");
+        return;
+      }
+      throw error;
+    }
+    const result = await hashTree(dir);
+    assert.deepEqual(
+      result.files.map((f) => f.path),
+      ["SKILL.md"],
+    );
+    assert.deepEqual(result.warnings, []);
+    assert.deepEqual(result.ignoredVolatile, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("hashTree rejects missing and non-directory roots with domain errors", async () => {
   const dir = await tempDir();
   try {
@@ -195,6 +323,92 @@ test("hashTree rejects missing and non-directory roots with domain errors", asyn
     await assert.rejects(hashTree(file), /hash root is not a directory/);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("hashTree wraps non-ENOENT root stat and root realpath failures with cause", async () => {
+  const dir = await tempDir();
+  try {
+    await assert.rejects(
+      hashTree(dir, {
+        stat: () => Promise.reject(codedError("denied", "EACCES")),
+      }),
+      assertWrapped(/failed to inspect hash root/, "EACCES"),
+    );
+    await assert.rejects(
+      hashTree(dir, {
+        realpath: () => Promise.reject(codedError("denied", "EACCES")),
+      }),
+      assertWrapped(/failed to resolve hash root/, "EACCES"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("hashTree wraps non-missing symlink inspection and resolution failures", async () => {
+  const dir = await tempDir();
+  try {
+    await put(dir, "real/SKILL.md", "# real\n");
+    const link = join(dir, "alias");
+    await linkDir(join(dir, "real"), link);
+    await assert.rejects(
+      hashTree(dir, {
+        stat: (path) =>
+          path === link
+            ? Promise.reject(codedError("denied", "EACCES"))
+            : stat(path),
+      }),
+      assertWrapped(/failed to inspect symlink target: alias/, "EACCES"),
+    );
+    await assert.rejects(
+      hashTree(dir, {
+        realpath: (path) =>
+          path === link
+            ? Promise.reject(codedError("denied", "EACCES"))
+            : realpath(path),
+      }),
+      assertWrapped(/failed to resolve symlink target: alias/, "EACCES"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("hashTree wraps read-time resolution/read failures and excludes escaping files", async () => {
+  const dir = await tempDir();
+  const outside = await tempDir();
+  try {
+    const file = join(dir, "SKILL.md");
+    await put(dir, "SKILL.md", "# hi\n");
+    await put(outside, "secret.txt", "outside\n");
+    const escaping = await realpath(join(outside, "secret.txt"));
+    await assert.rejects(
+      hashTree(dir, {
+        realpath: (path) =>
+          path === file
+            ? Promise.reject(codedError("denied", "EACCES"))
+            : realpath(path),
+      }),
+      assertWrapped(/failed to resolve file during hash: SKILL\.md/, "EACCES"),
+    );
+    await assert.rejects(
+      hashTree(dir, {
+        open: () => Promise.reject(codedError("io-error", "EACCES")),
+      }),
+      assertWrapped(/failed to read file during hash: SKILL\.md/, "EACCES"),
+    );
+    const result = await hashTree(dir, {
+      realpath: (path) =>
+        path === file ? Promise.resolve(escaping) : realpath(path),
+    });
+    assert.deepEqual(result.files, []);
+    assert.deepEqual(result.warnings, [
+      "link escapes skill folder at read time, excluded: SKILL.md",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
   }
 });
 

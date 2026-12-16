@@ -5,6 +5,7 @@ import {
   serializeManifest,
   validateManifest,
 } from "../../src/core/manifest.js";
+import { HOST_IDS } from "../../src/hosts/registry.js";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -81,6 +82,16 @@ test("manifest rejects paths, bad hashes, unknown hosts, and duplicates", () => 
       }),
     /duplicate manifest entry/,
   );
+});
+
+test("manifest accepts every host id from the registry", () => {
+  for (const host of HOST_IDS) {
+    const manifest = validateManifest({
+      version: 1,
+      entries: [{ name: "alpha", host, mode: "link", revisionHash: HASH_A }],
+    });
+    assert.equal(manifest.entries[0]?.host, host);
+  }
 });
 
 test("manifest fork entries carry forkOf base hash", () => {

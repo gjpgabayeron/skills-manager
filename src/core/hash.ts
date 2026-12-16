@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 
 /**
@@ -95,8 +97,63 @@ export interface TreeHashResult {
   warnings: string[];
 }
 
+export interface HashFileHandle {
+  readFile(): Promise<Buffer>;
+  close(): Promise<void>;
+}
+
+/** Optional filesystem seams used by tests to exercise error branches. */
+export interface HashTreeDeps {
+  stat?: (path: string) => Promise<Stats>;
+  lstat?: (path: string) => Promise<Stats>;
+  realpath?: (path: string) => Promise<string>;
+  readdir?: (path: string) => Promise<Dirent[]>;
+  open?: (path: string, flags: number) => Promise<HashFileHandle>;
+}
+
+interface ResolvedHashDeps {
+  stat: (path: string) => Promise<Stats>;
+  lstat: (path: string) => Promise<Stats>;
+  realpath: (path: string) => Promise<string>;
+  readdir: (path: string) => Promise<Dirent[]>;
+  open: (path: string, flags: number) => Promise<HashFileHandle>;
+}
+
+function resolveDeps(deps: HashTreeDeps): ResolvedHashDeps {
+  return {
+    stat: deps.stat ?? ((path: string) => stat(path)),
+    lstat: deps.lstat ?? ((path: string) => lstat(path)),
+    realpath: deps.realpath ?? ((path: string) => realpath(path)),
+    readdir:
+      deps.readdir ??
+      ((path: string) => readdir(path, { withFileTypes: true })),
+    open:
+      deps.open ??
+      (async (path: string, flags: number) => {
+        const handle = await open(path, flags);
+        return {
+          readFile: () => handle.readFile(),
+          close: () => handle.close(),
+        };
+      }),
+  };
+}
+
 const EMPTY_TREE_HASH =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/**
+ * Open the resolved path without following a final symlink where the
+ * platform supports it (POSIX `O_NOFOLLOW`). Combined with reading through
+ * the handle, this narrows the R-002 validation/read race; an intermediate
+ * directory swap or non-POSIX platform can still race between realpath and
+ * open because Node exposes no portable openat-style segment walk. Content
+ * changing between walk and read remains an accepted snapshot race.
+ */
+const READ_FLAGS =
+  process.platform === "win32"
+    ? fsConstants.O_RDONLY
+    : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
 
 function normalizeCrlf(content: Buffer): Buffer {
   const parts: Buffer[] = [];
@@ -123,9 +180,34 @@ function errorCode(error: unknown): unknown {
     : undefined;
 }
 
+/** Whether an fs error means the path (or a target) does not exist. */
+export function isMissingPathError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 interface CollectedFile {
   rel: string;
   abs: string;
+}
+
+async function readHashedFile(
+  file: CollectedFile,
+  fileReal: string,
+  deps: ResolvedHashDeps,
+): Promise<Buffer> {
+  try {
+    const handle = await deps.open(fileReal, READ_FLAGS);
+    try {
+      return await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    throw new Error(`failed to read file during hash: ${file.rel}`, {
+      cause: error,
+    });
+  }
 }
 
 async function walk(
@@ -136,20 +218,20 @@ async function walk(
   files: CollectedFile[],
   ignoredVolatile: string[],
   warnings: string[],
+  deps: ResolvedHashDeps,
 ): Promise<void> {
-  const entries = await readdir(currentAbs, { withFileTypes: true });
+  const entries = await deps.readdir(currentAbs);
   for (const entry of entries) {
     const rel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
     const abs = join(currentAbs, entry.name);
-    const entryStat = await lstat(abs);
+    const entryStat = await deps.lstat(abs);
 
     if (entryStat.isSymbolicLink()) {
       let targetStat;
       try {
-        targetStat = await stat(abs);
+        targetStat = await deps.stat(abs);
       } catch (error) {
-        const code = errorCode(error);
-        if (code === "ENOENT" || code === "ENOTDIR") {
+        if (isMissingPathError(error)) {
           warnings.push(`broken link excluded from hash: ${rel}`);
           continue;
         }
@@ -157,7 +239,7 @@ async function walk(
           cause: error,
         });
       }
-      const targetReal = await realpath(abs).catch((error: unknown) => {
+      const targetReal = await deps.realpath(abs).catch((error: unknown) => {
         throw new Error(`failed to resolve symlink target: ${rel}`, {
           cause: error,
         });
@@ -184,6 +266,7 @@ async function walk(
           files,
           ignoredVolatile,
           warnings,
+          deps,
         );
         ancestors.delete(targetReal);
       } else if (targetStat.isFile()) {
@@ -201,7 +284,7 @@ async function walk(
         ignoredVolatile.push(rel);
         continue;
       }
-      const dirReal = await realpath(abs);
+      const dirReal = await deps.realpath(abs);
       ancestors.add(dirReal);
       await walk(
         abs,
@@ -211,6 +294,7 @@ async function walk(
         files,
         ignoredVolatile,
         warnings,
+        deps,
       );
       ancestors.delete(dirReal);
       continue;
@@ -226,8 +310,12 @@ async function walk(
   }
 }
 
-export async function hashTree(root: string): Promise<TreeHashResult> {
-  const rootStat = await stat(root).catch((error: unknown) => {
+export async function hashTree(
+  root: string,
+  inputDeps: HashTreeDeps = {},
+): Promise<TreeHashResult> {
+  const deps = resolveDeps(inputDeps);
+  const rootStat = await deps.stat(root).catch((error: unknown) => {
     if (errorCode(error) === "ENOENT") {
       throw new Error(`hash root not found: ${root}`, { cause: error });
     }
@@ -236,7 +324,7 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
   if (!rootStat.isDirectory()) {
     throw new Error(`hash root is not a directory: ${root}`);
   }
-  const rootReal = await realpath(root).catch((error: unknown) => {
+  const rootReal = await deps.realpath(root).catch((error: unknown) => {
     throw new Error(`failed to resolve hash root: ${root}`, { cause: error });
   });
   const collected: CollectedFile[] = [];
@@ -250,6 +338,7 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
     collected,
     ignoredVolatile,
     warnings,
+    deps,
   );
 
   collected.sort((a, b) =>
@@ -259,7 +348,7 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
   const digest = createHash("sha256");
   const hashedFiles: HashedFile[] = [];
   for (const file of collected) {
-    const fileReal = await realpath(file.abs).catch((error: unknown) => {
+    const fileReal = await deps.realpath(file.abs).catch((error: unknown) => {
       throw new Error(`failed to resolve file during hash: ${file.rel}`, {
         cause: error,
       });
@@ -270,7 +359,7 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
       );
       continue;
     }
-    const raw = await readFile(file.abs);
+    const raw = await readHashedFile(file, fileReal, deps);
     const isText = !raw.includes(0);
     const content = isText ? normalizeCrlf(raw) : raw;
     digest.update(Buffer.from(file.rel, "utf8"));

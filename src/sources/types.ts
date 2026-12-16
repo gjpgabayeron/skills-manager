@@ -38,27 +38,44 @@ export interface LibraryProvenance {
 
 export type LibraryMatch = "none" | "name-only" | "identity";
 
-export interface LibraryAnnotation {
-  installed: boolean;
-  revisionHash?: string;
+interface LibraryAnnotationBase {
   /**
    * Distinct labels for known placements of this name:
    * `<kind>:<hostId|unhosted>:<scope|global>[:broken]`.
    * Placements are name-derived; when the name matches a Library entry,
-   * placements whose content hash is known to differ are excluded (R-004).
+   * placements whose content hash is unknown or differs from that entry are
+   * excluded so another revision's locations are not implied (R-004).
    */
   placements: string[];
   /** `null` when update staleness was not evaluated (search does not run update checks). */
   updateAvailable: boolean | null;
-  /**
-   * `"identity"` when a provenance record ties the result to the Library
-   * entry; `"name-only"` when only the display name matched (ambiguous);
-   * `"none"` when no Library entry shares the name (SM-001).
-   */
-  match: LibraryMatch;
-  /** True when a name-only match may refer to a different source or revision. */
-  ambiguous: boolean;
 }
+
+/**
+ * Discriminated union over `match` so illegal combinations such as
+ * `{ match: "identity", ambiguous: true }` or `{ match: "none", installed: true }`
+ * are unrepresentable (R-001). `ambiguous` and `installed` remain in the JSON
+ * contract for consumers, with literal values per variant.
+ */
+export type LibraryAnnotation =
+  | (LibraryAnnotationBase & {
+      installed: false;
+      revisionHash?: undefined;
+      match: "none";
+      ambiguous: false;
+    })
+  | (LibraryAnnotationBase & {
+      installed: true;
+      revisionHash?: undefined;
+      match: "name-only";
+      ambiguous: true;
+    })
+  | (LibraryAnnotationBase & {
+      installed: true;
+      revisionHash: string;
+      match: "identity";
+      ambiguous: false;
+    });
 
 export type AnnotatedSearchResult = SearchResult & {
   library: LibraryAnnotation;
@@ -99,16 +116,45 @@ function normalizeHash(value: string | undefined): string | undefined {
   return normalized === "" ? undefined : normalized;
 }
 
+function joinRepoIdentity(
+  owner: string | undefined,
+  repo: string | undefined,
+): string | undefined {
+  if (owner === undefined || repo === undefined) return undefined;
+  const ownerTrimmed = owner.trim();
+  const repoTrimmed = repo.trim();
+  if (ownerTrimmed === "" || repoTrimmed === "") return undefined;
+  return normalizeRepoIdentity(`${ownerTrimmed}/${repoTrimmed}`);
+}
+
 /**
- * Treat `provenance.source` as a repo identifier only when it is a plain
- * `owner/repo` spec. Local installs record a filesystem path and delegated
- * imports an arbitrary source string there (R-003).
+ * Treat a provenance value as a repo identifier when it is a plain
+ * `owner/repo` spec or a GitHub repository URL. Local installs record a
+ * filesystem path and delegated imports an arbitrary source string there
+ * (R-003).
  */
 function repoSpecIdentity(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
+  const githubMatch =
+    /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(
+      trimmed,
+    );
+  if (githubMatch !== null) {
+    return joinRepoIdentity(githubMatch[1], githubMatch[2]);
+  }
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) return undefined;
   return normalizeRepoIdentity(trimmed);
+}
+
+function provenanceRepoIdentity(
+  provenance: LibraryProvenance,
+): string | undefined {
+  return (
+    joinRepoIdentity(provenance.owner, provenance.repo) ??
+    repoSpecIdentity(provenance.sourceUrl) ??
+    repoSpecIdentity(provenance.source)
+  );
 }
 
 function provenanceMatches(
@@ -117,14 +163,8 @@ function provenanceMatches(
 ): boolean {
   let compared = false;
 
-  const resultRepo =
-    result.owner !== undefined && result.repo !== undefined
-      ? normalizeRepoIdentity(`${result.owner}/${result.repo}`)
-      : undefined;
-  const provenanceRepo =
-    provenance.owner !== undefined && provenance.repo !== undefined
-      ? normalizeRepoIdentity(`${provenance.owner}/${provenance.repo}`)
-      : repoSpecIdentity(provenance.source);
+  const resultRepo = joinRepoIdentity(result.owner, result.repo);
+  const provenanceRepo = provenanceRepoIdentity(provenance);
   if (resultRepo !== undefined && provenanceRepo !== undefined) {
     if (resultRepo !== provenanceRepo) return false;
     compared = true;
@@ -205,13 +245,16 @@ export function annotateSearchResults(
   return results.map((result) => {
     const entry = input.libraryEntries.find((e) => e.name === result.name);
     const indexedPlacements = placementsByName.get(result.name) ?? [];
+    const entryHash =
+      entry === undefined ? undefined : normalizeHash(entry.hash);
     const scopedPlacements =
       entry === undefined
         ? indexedPlacements
-        : indexedPlacements.filter(
-            (placement) =>
-              placement.hash === null || placement.hash === entry.hash,
-          );
+        : indexedPlacements.filter((placement) => {
+            if (placement.hash === null || entryHash === undefined)
+              return false;
+            return normalizeHash(placement.hash) === entryHash;
+          });
     const placements = [
       ...new Set(scopedPlacements.map((placement) => placement.label)),
     ].sort();
@@ -236,16 +279,28 @@ export function annotateSearchResults(
     const identity =
       currentProvenance !== undefined &&
       provenanceMatches(result, currentProvenance);
-    const library: LibraryAnnotation = {
-      installed: true,
-      placements,
-      updateAvailable: null,
-      match: identity ? "identity" : "name-only",
-      ambiguous: !identity,
-    };
     if (identity) {
-      library.revisionHash = entry.hash;
+      return {
+        ...result,
+        library: {
+          installed: true,
+          revisionHash: entry.hash,
+          placements,
+          updateAvailable: null,
+          match: "identity",
+          ambiguous: false,
+        },
+      };
     }
-    return { ...result, library };
+    return {
+      ...result,
+      library: {
+        installed: true,
+        placements,
+        updateAvailable: null,
+        match: "name-only",
+        ambiguous: true,
+      },
+    };
   });
 }

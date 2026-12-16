@@ -234,9 +234,11 @@ export async function searchSkillsSh(
     const source = stringField(item, "source");
     if (source !== undefined) {
       const slash = source.indexOf("/");
-      if (slash > 0) {
-        result.owner = source.slice(0, slash);
-        result.repo = source.slice(slash + 1);
+      const owner = slash > 0 ? source.slice(0, slash) : "";
+      const repo = slash > 0 ? source.slice(slash + 1) : "";
+      if (owner.length > 0 && repo.length > 0) {
+        result.owner = owner;
+        result.repo = repo;
       }
     }
     results.push(result);

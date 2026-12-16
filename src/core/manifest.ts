@@ -1,3 +1,4 @@
+import { HOST_IDS } from "../hosts/registry.js";
 import type { HostId } from "../hosts/types.js";
 
 /**
@@ -27,13 +28,11 @@ export interface PrismManifest {
   entries: ManifestEntry[];
 }
 
-const HOST_IDS: ReadonlySet<string> = new Set([
-  "claude",
-  "codex",
-  "opencode",
-  "cursor",
-  "gemini",
-]);
+const HOST_ID_SET: ReadonlySet<string> = new Set(HOST_IDS);
+
+function isHostId(value: string): value is HostId {
+  return HOST_ID_SET.has(value);
+}
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -76,7 +75,7 @@ function parseEntry(raw: unknown): ManifestEntry {
     );
   }
   const host = requireString(raw, "host");
-  if (!HOST_IDS.has(host)) {
+  if (!isHostId(host)) {
     throw new Error(`manifest entry host '${host}' is not a known agent host`);
   }
   const mode = requireString(raw, "mode");
@@ -91,7 +90,7 @@ function parseEntry(raw: unknown): ManifestEntry {
   }
   const entry: ManifestEntry = {
     name,
-    host: host as HostId,
+    host,
     mode,
     revisionHash,
   };

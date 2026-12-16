@@ -23,7 +23,7 @@ export interface DiscoveredSkill {
   hostId?: HostId;
   scope?: "global" | "project";
   rootKind?: "write" | "observation";
-  /** Physical folder this location resolves to (links only). */
+  /** Physical folder this location resolves to (canonical dedupe key). */
   targetPath?: string;
   /** Relative path of the observed root, for display. */
   root: string;
@@ -82,9 +82,30 @@ function pathErrorCode(error: unknown): unknown {
     : undefined;
 }
 
-async function pathExistsAsDirectory(path: string): Promise<boolean> {
+/** Filesystem seam for deterministic discovery error-propagation tests. */
+export interface DiscoveryFs {
+  stat: (path: string) => Promise<{ isDirectory(): boolean }>;
+  lstat: (path: string) => Promise<{
+    isSymbolicLink(): boolean;
+    isDirectory(): boolean;
+  }>;
+  readdir: (path: string) => Promise<readonly { name: string }[]>;
+  realpath: (path: string) => Promise<string>;
+}
+
+const nodeDiscoveryFs: DiscoveryFs = {
+  stat: async (path) => stat(path),
+  lstat: async (path) => lstat(path),
+  readdir: async (path) => readdir(path, { withFileTypes: true }),
+  realpath: async (path) => realpath(path),
+};
+
+async function pathExistsAsDirectory(
+  path: string,
+  fs: DiscoveryFs,
+): Promise<boolean> {
   try {
-    return (await stat(path)).isDirectory();
+    return (await fs.stat(path)).isDirectory();
   } catch (error) {
     const code = pathErrorCode(error);
     if (code === "ENOENT" || code === "ENOTDIR") return false;
@@ -94,15 +115,16 @@ async function pathExistsAsDirectory(path: string): Promise<boolean> {
 
 async function discoverInRoot(
   descriptor: HostRootDescriptor,
+  fs: DiscoveryFs,
 ): Promise<DiscoveredSkill[]> {
-  if (!(await pathExistsAsDirectory(descriptor.root))) return [];
+  if (!(await pathExistsAsDirectory(descriptor.root, fs))) return [];
   const discovered: DiscoveredSkill[] = [];
-  const dirents = await readdir(descriptor.root, { withFileTypes: true });
+  const dirents = await fs.readdir(descriptor.root);
   for (const dirent of dirents) {
     const childPath = join(descriptor.root, dirent.name);
     let childStat;
     try {
-      childStat = await lstat(childPath);
+      childStat = await fs.lstat(childPath);
     } catch (error) {
       const code = pathErrorCode(error);
       if (code === "ENOENT" || code === "ENOTDIR") continue;
@@ -112,7 +134,7 @@ async function discoverInRoot(
     if (childStat.isSymbolicLink()) {
       let targetStat;
       try {
-        targetStat = await stat(childPath);
+        targetStat = await fs.stat(childPath);
       } catch (error) {
         const code = pathErrorCode(error);
         if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
@@ -143,7 +165,7 @@ async function discoverInRoot(
         hostId: descriptor.hostId,
         scope: descriptor.scope,
         rootKind: descriptor.kind,
-        targetPath: await realpath(childPath).catch(() => childPath),
+        targetPath: await fs.realpath(childPath).catch(() => childPath),
         root: descriptor.root,
       });
       continue;
@@ -159,6 +181,7 @@ async function discoverInRoot(
       hostId: descriptor.hostId,
       scope: descriptor.scope,
       rootKind: descriptor.kind,
+      targetPath: await fs.realpath(childPath).catch(() => childPath),
       root: descriptor.root,
     });
   }
@@ -172,10 +195,11 @@ async function discoverInRoot(
  */
 export async function scanHostPlacements(
   descriptors: readonly HostRootDescriptor[],
+  fs: DiscoveryFs = nodeDiscoveryFs,
 ): Promise<DiscoveredSkill[]> {
   const all: DiscoveredSkill[] = [];
   for (const descriptor of descriptors) {
-    all.push(...(await discoverInRoot(descriptor)));
+    all.push(...(await discoverInRoot(descriptor, fs)));
   }
   return all;
 }

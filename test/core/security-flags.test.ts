@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +18,12 @@ import {
 async function put(path: string, content: string): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, content);
+}
+
+function codedError(message: string, code?: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  if (code !== undefined) error.code = code;
+  return error;
 }
 
 test("clean skill produces no flags", async () => {
@@ -30,6 +43,7 @@ test("clean skill produces no flags", async () => {
       oversize: 0,
       brokenLinks: 0,
       escapingLinks: 0,
+      unresolvableLinks: 0,
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -163,8 +177,64 @@ test("escaping symlinked directories are skipped, not flagged", async () => {
     assert.deepEqual(result.flags, []);
     assert.equal(requiresAcknowledgement(result), false);
     assert.equal(result.skipped.escapingLinks, 1);
+    assert.equal(result.skipped.brokenLinks, 0);
+    assert.equal(result.skipped.unresolvableLinks, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("broken symlinks are counted without requiring acknowledgement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-sec-broken-"));
+  const gone = await mkdtemp(join(tmpdir(), "prismctl-sec-gone-"));
+  try {
+    const dir = join(root, "skill");
+    await put(join(dir, "SKILL.md"), "# Broken\n");
+    await symlink(
+      gone,
+      join(dir, "broken-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await rm(gone, { recursive: true, force: true });
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, false);
+    assert.deepEqual(result.flags, []);
+    assert.equal(requiresAcknowledgement(result), false);
+    assert.equal(result.skipped.brokenLinks, 1);
+    assert.equal(result.skipped.escapingLinks, 0);
+    assert.equal(result.skipped.unresolvableLinks, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(gone, { recursive: true, force: true });
+  }
+});
+
+test("symlinks whose realpath fails are counted separately from escapes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-unresolvable-"));
+  try {
+    await put(join(dir, "SKILL.md"), "# Link\n");
+    await put(join(dir, "real", "note.txt"), "note\n");
+    const link = join(dir, "mystery");
+    await symlink(
+      join(dir, "real"),
+      link,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const result = await scanSkillFolder(dir, {
+      realpath: (path) =>
+        path === link
+          ? Promise.reject(codedError("cannot resolve"))
+          : realpath(path),
+    });
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, false);
+    assert.deepEqual(result.flags, []);
+    assert.equal(result.skipped.brokenLinks, 0);
+    assert.equal(result.skipped.escapingLinks, 0);
+    assert.equal(result.skipped.unresolvableLinks, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

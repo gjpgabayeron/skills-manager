@@ -306,6 +306,39 @@ test("cli search reports partial source failure in stderr and JSON errors", asyn
   }
 });
 
+test("cli search treats partial failure with zero results as partial success (SM-005)", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-cli-search-partial-empty-"),
+  );
+  try {
+    const home = join(root, "home");
+    await mkdir(join(home, ".agents", "skills"), { recursive: true });
+    const requests: string[] = [];
+    const result = await runSearchInProcess(
+      ["react", "--json", "--home", home],
+      {
+        fetchFn: searchFetch(requests, {
+          skillsSh: () => failHttp(503),
+          github: () => okJson({ items: [] }),
+        }),
+      },
+    );
+    assert.equal(result.error, undefined);
+    assert.equal(requests.length, 2);
+    assert.match(result.stderr, /prismctl: skills\.sh search failed: HTTP 503/);
+    const payload = JSON.parse(result.stdout) as {
+      results: unknown[];
+      errors: Array<{ source: string; message: string }>;
+    };
+    assert.deepEqual(payload.results, []);
+    assert.deepEqual(payload.errors, [
+      { source: "skills-sh", message: "skills.sh search failed: HTTP 503" },
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("cli search --source github skips skills.sh and forwards limit", async () => {
   const root = await mkdtemp(join(tmpdir(), "prismctl-cli-search-gh-"));
   try {

@@ -32,8 +32,10 @@ export interface ScanSkipCounts {
   oversize: number;
   /** Symlinks whose target could not be stat'd. */
   brokenLinks: number;
-  /** Symlinks whose target escapes the scanned root. */
+  /** Symlinks whose target resolves outside the scanned root. */
   escapingLinks: number;
+  /** Symlinks whose target could be stat'd but not realpath-resolved. */
+  unresolvableLinks: number;
 }
 
 export interface SecurityScanResult {
@@ -47,9 +49,10 @@ export interface SecurityScanResult {
    */
   complete: boolean;
   /**
-   * Entries deliberately not scanned (binary/oversize files, broken or
-   * escaping symlinks). Counts only; they do not by themselves make the
-   * scan incomplete, but they are surfaced so skipped content is visible.
+   * Entries deliberately not scanned (binary/oversize files, broken,
+   * escaping, or unresolvable symlinks). Counts only; they do not by
+   * themselves make the scan incomplete, but they are surfaced so skipped
+   * content is visible.
    */
   skipped: ScanSkipCounts;
 }
@@ -247,6 +250,7 @@ async function walk(
   flags: SecurityFlag[],
   state: ScanState,
   ancestors: Set<string>,
+  resolveRealpath: (path: string) => Promise<string>,
 ): Promise<void> {
   if (flags.length >= MAX_FLAGS) {
     state.complete = false;
@@ -284,15 +288,27 @@ async function walk(
         state.skipped.brokenLinks += 1;
         continue;
       }
-      const targetReal = await realpath(full).catch(() => null);
-      if (targetReal === null || !isInsideRoot(rootReal, targetReal)) {
+      const targetReal = await resolveRealpath(full).catch(() => null);
+      if (targetReal === null) {
+        state.skipped.unresolvableLinks += 1;
+        continue;
+      }
+      if (!isInsideRoot(rootReal, targetReal)) {
         state.skipped.escapingLinks += 1;
         continue;
       }
       if (target.isDirectory()) {
         if (ancestors.has(targetReal)) continue;
         ancestors.add(targetReal);
-        await walk(rootReal, full, relPath, flags, state, ancestors);
+        await walk(
+          rootReal,
+          full,
+          relPath,
+          flags,
+          state,
+          ancestors,
+          resolveRealpath,
+        );
         ancestors.delete(targetReal);
         continue;
       }
@@ -304,14 +320,22 @@ async function walk(
 
     if (entryStat.isDirectory()) {
       if (isVolatileDirName(entry.name)) continue;
-      const dirReal = await realpath(full).catch(() => null);
+      const dirReal = await resolveRealpath(full).catch(() => null);
       if (dirReal === null) {
         state.complete = false;
         continue;
       }
       if (ancestors.has(dirReal)) continue;
       ancestors.add(dirReal);
-      await walk(rootReal, full, relPath, flags, state, ancestors);
+      await walk(
+        rootReal,
+        full,
+        relPath,
+        flags,
+        state,
+        ancestors,
+        resolveRealpath,
+      );
       ancestors.delete(dirReal);
       continue;
     }
@@ -322,22 +346,42 @@ async function walk(
   }
 }
 
+export interface ScanSkillFolderDeps {
+  realpath?: (path: string) => Promise<string>;
+}
+
 export async function scanSkillFolder(
   dir: string,
+  deps: ScanSkillFolderDeps = {},
 ): Promise<SecurityScanResult> {
+  const resolveRealpath = deps.realpath ?? ((path: string) => realpath(path));
   const info = await stat(dir).catch((error: unknown) => {
     throw new Error(`failed to inspect scan root: ${dir}`, { cause: error });
   });
   if (!info.isDirectory()) {
     throw new Error(`scan root is not a directory: ${dir}`);
   }
-  const rootReal = await realpath(dir).catch(() => dir);
+  const rootReal = await resolveRealpath(dir).catch(() => dir);
   const flags: SecurityFlag[] = [];
   const state: ScanState = {
     complete: true,
-    skipped: { binary: 0, oversize: 0, brokenLinks: 0, escapingLinks: 0 },
+    skipped: {
+      binary: 0,
+      oversize: 0,
+      brokenLinks: 0,
+      escapingLinks: 0,
+      unresolvableLinks: 0,
+    },
   };
-  await walk(rootReal, dir, "", flags, state, new Set([rootReal]));
+  await walk(
+    rootReal,
+    dir,
+    "",
+    flags,
+    state,
+    new Set([rootReal]),
+    resolveRealpath,
+  );
   const counts: Partial<Record<SecurityFlagKind, number>> = {};
   for (const flag of flags) {
     counts[flag.kind] = (counts[flag.kind] ?? 0) + 1;

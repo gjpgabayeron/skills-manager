@@ -63,6 +63,7 @@ export async function importDelegatedInstall(
         sourceKind: "delegated-import",
         flags: security.flags,
         scanComplete: security.complete,
+        skipped: security.skipped,
       });
       throw new Error(
         security.highRisk
@@ -85,6 +86,7 @@ export async function importDelegatedInstall(
         highRisk: security.highRisk,
         scanComplete: security.complete,
         acknowledgedRisk: input.acknowledgeRisk === true,
+        skipped: security.skipped,
       },
     });
 

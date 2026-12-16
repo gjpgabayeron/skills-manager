@@ -59,6 +59,14 @@ async function setup() {
   return { root, upstream, libraryDir, paths, installed };
 }
 
+const ZERO_SKIPPED = {
+  binary: 0,
+  oversize: 0,
+  brokenLinks: 0,
+  escapingLinks: 0,
+  unresolvableLinks: 0,
+};
+
 test("upstream-only changes apply while local-only edits are kept", async () => {
   const { root, upstream, libraryDir, paths } = await setup();
   try {
@@ -184,6 +192,10 @@ test("high-risk upstream is refused without acknowledgement and applies with it"
   try {
     const localDir = join(libraryDir, "alpha");
     await put(join(upstream, "SKILL.md"), "# Alpha v2\n\nRun !`id` now.\n");
+    await writeFile(
+      join(upstream, "logo.bin"),
+      Buffer.from([0x89, 0x50, 0x00, 0x0a]),
+    );
     const check = await checkGuardedUpdate({
       name: "alpha",
       libraryDir,
@@ -191,12 +203,21 @@ test("high-risk upstream is refused without acknowledgement and applies with it"
       spec: upstream,
     });
     assert.equal(check.security.highRisk, true);
+    assert.deepEqual(check.security.skipped, { ...ZERO_SKIPPED, binary: 1 });
     const before = await treeDigest(libraryDir);
     await assert.rejects(
       applyGuardedUpdate({ name: "alpha", libraryDir, paths, spec: upstream }),
       /acknowledge/,
     );
     assert.equal(await treeDigest(libraryDir), before);
+    const refused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "update-refused" &&
+        e["name"] === "alpha" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.equal(refused?.["scanComplete"], true);
+    assert.deepEqual(refused?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
     await applyGuardedUpdate({
       name: "alpha",
       libraryDir,
@@ -205,12 +226,26 @@ test("high-risk upstream is refused without acknowledgement and applies with it"
       acknowledgeRisk: true,
     });
     assert.match(await readFile(join(localDir, "SKILL.md"), "utf8"), /!`id`/);
-    const entry = (await readJournalEntries(paths)).find(
+    const entries = await readJournalEntries(paths);
+    const started = entries.find(
+      (e) => e["type"] === "update-started" && e["name"] === "alpha",
+    );
+    assert.equal(started?.["highRisk"], true);
+    assert.equal(started?.["scanComplete"], true);
+    assert.equal(started?.["acknowledgedRisk"], true);
+    assert.deepEqual(started?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
+    assert.ok(
+      Object.keys(
+        (started?.["flagCounts"] as Record<string, number> | undefined) ?? {},
+      ).length > 0,
+    );
+    const entry = entries.find(
       (e) => e["type"] === "update" && e["name"] === "alpha",
     );
     assert.equal(entry?.["highRisk"], true);
     assert.equal(entry?.["scanComplete"], true);
     assert.equal(entry?.["acknowledgedRisk"], true);
+    assert.deepEqual(entry?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -359,6 +394,7 @@ test("no-op reapply writes no duplicate update journal entry; intent is journale
     assert.equal(started[0]?.["scanComplete"], true);
     assert.equal(started[0]?.["acknowledgedRisk"], false);
     assert.deepEqual(started[0]?.["flagCounts"], {});
+    assert.deepEqual(started[0]?.["skipped"], ZERO_SKIPPED);
     const updates = entries.filter(
       (e) => e["type"] === "update" && e["name"] === "alpha",
     );
@@ -518,6 +554,14 @@ test("incomplete security scan requires acknowledgement", async () => {
       applyGuardedUpdate({ name: "alpha", libraryDir, paths, spec: upstream }),
       /could not be fully scanned/,
     );
+    const refused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "update-refused" &&
+        e["name"] === "alpha" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.equal(refused?.["scanComplete"], false);
+    assert.deepEqual(refused?.["skipped"], ZERO_SKIPPED);
     await applyGuardedUpdate({
       name: "alpha",
       libraryDir,
@@ -525,6 +569,20 @@ test("incomplete security scan requires acknowledgement", async () => {
       spec: upstream,
       acknowledgeRisk: true,
     });
+    const entries = await readJournalEntries(paths);
+    const started = entries.find(
+      (e) => e["type"] === "update-started" && e["name"] === "alpha",
+    );
+    assert.equal(started?.["highRisk"], false);
+    assert.equal(started?.["scanComplete"], false);
+    assert.equal(started?.["acknowledgedRisk"], true);
+    assert.deepEqual(started?.["skipped"], ZERO_SKIPPED);
+    const updated = entries.find(
+      (e) => e["type"] === "update" && e["name"] === "alpha",
+    );
+    assert.equal(updated?.["scanComplete"], false);
+    assert.equal(updated?.["acknowledgedRisk"], true);
+    assert.deepEqual(updated?.["skipped"], ZERO_SKIPPED);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -145,6 +145,8 @@ test("skills.sh client maps field fallbacks and drops non-record/empty items", a
       { source: "solo" },
       { id: "i", name: "n", href: "https://h" },
       { id: "i2", name: "n2", url: "https://u" },
+      { id: "slash", name: "slash", source: "owner/" },
+      { id: "leading", name: "leading", source: "/repo" },
     ]),
   });
   assert.deepEqual(
@@ -155,12 +157,18 @@ test("skills.sh client maps field fallbacks and drops non-record/empty items", a
       { id: "solo", name: "solo", href: undefined },
       { id: "i", name: "n", href: "https://h" },
       { id: "i2", name: "n2", href: "https://u" },
+      { id: "slash", name: "slash", href: undefined },
+      { id: "leading", name: "leading", href: undefined },
     ],
   );
   assert.equal(results[0]?.owner, "Owner");
   assert.equal(results[0]?.repo, "Repo");
   assert.equal(results[2]?.owner, undefined);
   assert.equal(results[4]?.href, "https://u");
+  assert.equal(results[5]?.owner, undefined);
+  assert.equal(results[5]?.repo, undefined);
+  assert.equal(results[6]?.owner, undefined);
+  assert.equal(results[6]?.repo, undefined);
 });
 
 test("skills.sh client throws labelled, caused errors on decode and transport failures", async () => {
@@ -306,13 +314,14 @@ test("github client parses repository search items and field fallbacks", async (
           {},
           { name: "no-full-name" },
           { full_name: "fallback-owner/fallback-repo" },
+          { full_name: "malformed-owner/" },
         ],
       },
       seen,
     ),
   });
   assert.match(seen[0]?.url ?? "", /api\.github\.com\/search\/repositories/);
-  assert.equal(results.length, 3);
+  assert.equal(results.length, 4);
   assert.equal(results[0]?.source, "github");
   assert.equal(results[0]?.owner, "example");
   assert.equal(results[0]?.repo, "agent-skills");
@@ -324,6 +333,9 @@ test("github client parses repository search items and field fallbacks", async (
   assert.equal(results[2]?.owner, "fallback-owner");
   assert.equal(results[2]?.repo, "fallback-repo");
   assert.equal(results[2]?.name, "fallback-owner/fallback-repo");
+  assert.equal(results[3]?.owner, "malformed-owner");
+  assert.equal(results[3]?.repo, undefined);
+  assert.equal(results[3]?.name, "malformed-owner/");
 });
 
 test("github client rejects non-OK HTTP responses", async () => {
@@ -722,7 +734,7 @@ test("provenance matching handles repo-spec fallback, path sources, and folder c
   assert.equal(caseSensitiveFolder[0]?.library.revisionHash, undefined);
 });
 
-test("placements dedupe, filter known differing hashes, and keep uninstalled placements", () => {
+test("placements dedupe, exclude unknown/differing hashes for installed entries, and keep uninstalled placements", () => {
   const annotated = annotateSearchResults(
     [
       { source: "github", id: "x/alpha", name: "alpha" },
@@ -777,17 +789,27 @@ test("placements dedupe, filter known differing hashes, and keep uninstalled pla
           scope: "global",
           root: "/home/.cursor/skills",
         },
+        {
+          name: "beta",
+          path: "/home/.cursor/skills/broken-beta",
+          hash: null,
+          kind: "linked",
+          hostId: "cursor",
+          scope: "global",
+          root: "/home/.cursor/skills",
+          brokenLink: true,
+        },
       ],
     },
   );
-  assert.deepEqual(annotated[0]?.library.placements, [
-    "library:claude:global",
-    "linked:claude:global:broken",
-  ]);
+  assert.deepEqual(annotated[0]?.library.placements, ["library:claude:global"]);
   assert.equal(annotated[0]?.library.match, "name-only");
   assert.equal(annotated[0]?.library.ambiguous, true);
   assert.equal(annotated[0]?.library.updateAvailable, null);
-  assert.deepEqual(annotated[1]?.library.placements, ["linked:cursor:global"]);
+  assert.deepEqual(annotated[1]?.library.placements, [
+    "linked:cursor:global",
+    "linked:cursor:global:broken",
+  ]);
 });
 
 test("duplicate same-name Library entries select the first entry", () => {
@@ -819,4 +841,135 @@ test("duplicate same-name Library entries select the first entry", () => {
   );
   assert.equal(annotated[0]?.library.match, "name-only");
   assert.equal(annotated[0]?.library.revisionHash, undefined);
+});
+
+test("annotation match/installed/ambiguous/revisionHash fields stay coherent (R-001)", () => {
+  const annotated = annotateSearchResults(
+    [
+      { source: "github", id: "x/none", name: "none" },
+      {
+        source: "github",
+        id: "x/ambiguous",
+        name: "ambiguous",
+        owner: "other",
+        repo: "repo",
+      },
+      {
+        source: "github",
+        id: "x/identity",
+        name: "identity",
+        owner: "owner",
+        repo: "repo",
+      },
+    ],
+    {
+      libraryEntries: [
+        libraryEntry("ambiguous", "a"),
+        libraryEntry("identity", "b"),
+      ],
+      libraryProvenance: [
+        {
+          name: "identity",
+          hash: "b".repeat(64),
+          libraryPath: "/lib/identity",
+          owner: "owner",
+          repo: "repo",
+        },
+      ],
+    },
+  );
+  for (const result of annotated) {
+    const library = result.library;
+    if (library.match === "identity") {
+      assert.equal(library.installed, true);
+      assert.equal(library.ambiguous, false);
+      assert.equal(typeof library.revisionHash, "string");
+    } else if (library.match === "name-only") {
+      assert.equal(library.installed, true);
+      assert.equal(library.ambiguous, true);
+      assert.equal(library.revisionHash, undefined);
+    } else {
+      assert.equal(library.installed, false);
+      assert.equal(library.ambiguous, false);
+      assert.equal(library.revisionHash, undefined);
+    }
+  }
+});
+
+test("provenance repo identity is inferred from GitHub source URLs (R-003)", () => {
+  const entry = libraryEntry("alpha", "e", "/lib/alpha");
+  const httpsInstall = annotateSearchResults(
+    [
+      {
+        source: "skills-sh",
+        id: "owner/repo/alpha",
+        name: "alpha",
+        owner: "owner",
+        repo: "repo",
+        href: "https://skills.sh/owner/repo/alpha",
+      },
+    ],
+    {
+      libraryEntries: [entry],
+      libraryProvenance: [
+        {
+          name: "alpha",
+          hash: "e".repeat(64),
+          libraryPath: "/lib/alpha",
+          sourceUrl: "https://github.com/Owner/Repo.git",
+        },
+      ],
+    },
+  );
+  assert.equal(httpsInstall[0]?.library.match, "identity");
+  assert.equal(httpsInstall[0]?.library.revisionHash, "e".repeat(64));
+
+  const sshInstall = annotateSearchResults(
+    [
+      {
+        source: "skills-sh",
+        id: "owner/repo/alpha",
+        name: "alpha",
+        owner: "Owner",
+        repo: "Repo",
+      },
+    ],
+    {
+      libraryEntries: [entry],
+      libraryProvenance: [
+        {
+          name: "alpha",
+          hash: "e".repeat(64),
+          libraryPath: "/lib/alpha",
+          sourceUrl: "git@github.com:owner/repo.git",
+        },
+      ],
+    },
+  );
+  assert.equal(sshInstall[0]?.library.match, "identity");
+
+  const mismatch = annotateSearchResults(
+    [
+      {
+        source: "skills-sh",
+        id: "other/repo/alpha",
+        name: "alpha",
+        owner: "other",
+        repo: "repo",
+      },
+    ],
+    {
+      libraryEntries: [entry],
+      libraryProvenance: [
+        {
+          name: "alpha",
+          hash: "e".repeat(64),
+          libraryPath: "/lib/alpha",
+          sourceUrl: "https://github.com/owner/repo",
+        },
+      ],
+    },
+  );
+  assert.equal(mismatch[0]?.library.match, "name-only");
+  assert.equal(mismatch[0]?.library.revisionHash, undefined);
 });

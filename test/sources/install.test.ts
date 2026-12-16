@@ -52,6 +52,14 @@ function fixture(root: string) {
   };
 }
 
+const ZERO_SKIPPED = {
+  binary: 0,
+  oversize: 0,
+  brokenLinks: 0,
+  escapingLinks: 0,
+  unresolvableLinks: 0,
+};
+
 test("local install lands in the Library only, with snapshot and provenance", async () => {
   const root = await mkdtemp(join(tmpdir(), "prismctl-install-local-"));
   try {
@@ -79,6 +87,7 @@ test("local install lands in the Library only, with snapshot and provenance", as
     assert.equal(entry?.["name"], "alpha");
     assert.equal(entry?.["hash"], result.hash);
     assert.equal(entry?.["confidence"], "fetch");
+    assert.deepEqual(entry?.["skipped"], ZERO_SKIPPED);
 
     // Idempotent reinstall of identical content.
     const again = await installSkill({ spec: source, libraryDir, paths });
@@ -108,6 +117,10 @@ test("high-risk skill is rejected with zero writes until acknowledged", async ()
       join(source, "SKILL.md"),
       "---\nname: risky\ndescription: Risky.\nallowed-tools: Bash(*)\n---\n\nRun !`id` now.\n",
     );
+    await writeFile(
+      join(source, "logo.bin"),
+      Buffer.from([0x89, 0x50, 0x00, 0x0a]),
+    );
     const { libraryDir, paths } = fixture(root);
 
     await assert.rejects(
@@ -116,6 +129,14 @@ test("high-risk skill is rejected with zero writes until acknowledged", async ()
     );
     assert.equal(await exists(join(libraryDir, "risky")), false);
     assert.equal(await exists(join(paths.snapshotsDir)), false);
+    const refused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "install-refused" &&
+        e["name"] === "risky" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.equal(refused?.["scanComplete"], true);
+    assert.deepEqual(refused?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
 
     const acked = await installSkill({
       spec: source,
@@ -124,6 +145,7 @@ test("high-risk skill is rejected with zero writes until acknowledged", async ()
       acknowledgeRisk: true,
     });
     assert.equal(acked.security.highRisk, true);
+    assert.deepEqual(acked.security.skipped, { ...ZERO_SKIPPED, binary: 1 });
     assert.equal(await exists(join(libraryDir, "risky", "SKILL.md")), true);
     const entry = (await readJournalEntries(paths)).find(
       (e) => e["type"] === "install" && e["name"] === "risky",
@@ -131,6 +153,7 @@ test("high-risk skill is rejected with zero writes until acknowledged", async ()
     assert.equal(entry?.["highRisk"], true);
     assert.equal(entry?.["scanComplete"], true);
     assert.equal(entry?.["acknowledgedRisk"], true);
+    assert.deepEqual(entry?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -219,6 +242,13 @@ test("delegated import requires acknowledgement for high-risk skills", async () 
     );
     assert.equal(await exists(join(libraryDir, "risky")), false);
     assert.equal(await exists(paths.snapshotsDir), false);
+    const refused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "install-refused" &&
+        e["name"] === "risky" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.deepEqual(refused?.["skipped"], ZERO_SKIPPED);
 
     const acked = await importDelegatedInstall({
       placedPath: placed,
@@ -234,6 +264,7 @@ test("delegated import requires acknowledgement for high-risk skills", async () 
     assert.equal(entry?.["highRisk"], true);
     assert.equal(entry?.["scanComplete"], true);
     assert.equal(entry?.["acknowledgedRisk"], true);
+    assert.deepEqual(entry?.["skipped"], ZERO_SKIPPED);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -440,6 +471,7 @@ test("incomplete scans require acknowledgement for install and delegated import"
   try {
     const source = join(root, "src", "big");
     await put(join(source, "SKILL.md"), fixtureContents);
+    await writeFile(join(source, "asset.bin"), Buffer.from([0x00, 0x01, 0x02]));
     const { libraryDir, paths } = fixture(root);
 
     await assert.rejects(
@@ -455,6 +487,7 @@ test("incomplete scans require acknowledgement for install and delegated import"
         e["reason"] === "acknowledgement-required",
     );
     assert.equal(refused?.["scanComplete"], false);
+    assert.deepEqual(refused?.["skipped"], { ...ZERO_SKIPPED, binary: 1 });
     assert.ok(
       (refused?.["flags"] as Array<{ kind: string }> | undefined)?.length,
     );
@@ -467,15 +500,24 @@ test("incomplete scans require acknowledgement for install and delegated import"
     });
     assert.equal(installed.security.highRisk, false);
     assert.equal(installed.security.complete, false);
+    assert.deepEqual(installed.security.skipped, {
+      ...ZERO_SKIPPED,
+      binary: 1,
+    });
     const installEntry = (await readJournalEntries(paths)).find(
       (e) => e["type"] === "install" && e["name"] === "big",
     );
     assert.equal(installEntry?.["highRisk"], false);
     assert.equal(installEntry?.["scanComplete"], false);
     assert.equal(installEntry?.["acknowledgedRisk"], true);
+    assert.deepEqual(installEntry?.["skipped"], {
+      ...ZERO_SKIPPED,
+      binary: 1,
+    });
 
     const placed = join(root, ".claude", "skills", "big-delegated");
     await put(join(placed, "SKILL.md"), fixtureContents);
+    await writeFile(join(placed, "asset.bin"), Buffer.from([0x00, 0x01, 0x02]));
     await assert.rejects(
       importDelegatedInstall({ placedPath: placed, libraryDir, paths }),
       /could not be fully scanned/,
@@ -488,6 +530,10 @@ test("incomplete scans require acknowledgement for install and delegated import"
         e["reason"] === "acknowledgement-required",
     );
     assert.equal(delegatedRefused?.["scanComplete"], false);
+    assert.deepEqual(delegatedRefused?.["skipped"], {
+      ...ZERO_SKIPPED,
+      binary: 1,
+    });
     const delegated = await importDelegatedInstall({
       placedPath: placed,
       libraryDir,
@@ -496,11 +542,19 @@ test("incomplete scans require acknowledgement for install and delegated import"
     });
     assert.equal(delegated.security.complete, false);
     assert.equal(delegated.security.highRisk, false);
+    assert.deepEqual(delegated.security.skipped, {
+      ...ZERO_SKIPPED,
+      binary: 1,
+    });
     const delegatedEntry = (await readJournalEntries(paths)).find(
       (e) => e["type"] === "delegated-import" && e["name"] === "big-delegated",
     );
     assert.equal(delegatedEntry?.["scanComplete"], false);
     assert.equal(delegatedEntry?.["acknowledgedRisk"], true);
+    assert.deepEqual(delegatedEntry?.["skipped"], {
+      ...ZERO_SKIPPED,
+      binary: 1,
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

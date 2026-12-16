@@ -210,6 +210,189 @@ test("doctor drift snapshots are idempotent across runs (SM-005)", async () => {
   }
 });
 
+test("doctor passes projection scope, manifest path, and host listing fields to budget estimates", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-doctor-budget-"));
+  try {
+    const home = join(root, "home");
+    const library = join(home, ".agents", "skills");
+    const project = join(root, "project");
+    const dataDir = join(root, "data");
+    const paths = getStatePaths(dataDir);
+    const globalManifestPath = join(dataDir, "manifest.json");
+    const projectManifestPath = join(project, ".skill-manager.json");
+
+    await put(
+      join(library, "claude-global", "SKILL.md"),
+      `---\nname: claude-global\ndescription: ${"d".repeat(1000)}\n` +
+        `when_to_use: ${"w".repeat(600)}\n---\n`,
+    );
+    await put(
+      join(library, "claude-project", "SKILL.md"),
+      "---\nname: claude-project\ndescription: short\n---\n",
+    );
+    await put(
+      join(library, "codex-skill", "SKILL.md"),
+      `---\nname: codex-skill\ndescription: ${"d".repeat(9000)}\n---\n`,
+    );
+    await put(
+      join(library, "opencode-skill", "SKILL.md"),
+      `---\nname: opencode-skill\ndescription: ${"o".repeat(10)}\n---\n`,
+    );
+    await put(
+      globalManifestPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            name: "claude-global",
+            host: "claude",
+            mode: "link",
+            revisionHash: "a".repeat(64),
+          },
+          {
+            name: "codex-skill",
+            host: "codex",
+            mode: "link",
+            revisionHash: "b".repeat(64),
+          },
+        ],
+      }),
+    );
+    await put(
+      projectManifestPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            name: "claude-project",
+            host: "claude",
+            mode: "link",
+            revisionHash: "c".repeat(64),
+          },
+          {
+            name: "opencode-skill",
+            host: "opencode",
+            mode: "link",
+            revisionHash: "d".repeat(64),
+          },
+        ],
+      }),
+    );
+
+    const report = await runDoctor({
+      homeDir: home,
+      libraryDir: library,
+      paths,
+      projectDir: project,
+    });
+
+    assert.deepEqual(
+      report.budget.map((b) => `${String(b.scope)}:${b.hostId}`),
+      ["global:claude", "global:codex", "project:claude", "project:opencode"],
+    );
+    const findEstimate = (scope: string, hostId: string) => {
+      const estimate = report.budget.find(
+        (b) => b.scope === scope && b.hostId === hostId,
+      );
+      assert.ok(estimate, `missing ${scope}/${hostId} budget estimate`);
+      return estimate;
+    };
+
+    const claudeGlobal = findEstimate("global", "claude");
+    assert.equal(claudeGlobal.manifestPath, globalManifestPath);
+    assert.deepEqual(claudeGlobal.listedFields, [
+      "name",
+      "description",
+      "whenToUse",
+    ]);
+    assert.equal(
+      claudeGlobal.totalChars,
+      "claude-global".length + 1000 + 600 + 4,
+    );
+    assert.deepEqual(claudeGlobal.entriesOverCap, ["claude-global"]);
+
+    const codexGlobal = findEstimate("global", "codex");
+    assert.equal(codexGlobal.manifestPath, globalManifestPath);
+    assert.deepEqual(codexGlobal.listedFields, ["name", "location"]);
+    assert.equal(
+      codexGlobal.totalChars,
+      "codex-skill".length + join(library, "codex-skill").length + 4,
+    );
+    assert.equal(codexGlobal.overBudget, false);
+    assert.deepEqual(codexGlobal.entriesOverCap, []);
+
+    const claudeProject = findEstimate("project", "claude");
+    assert.equal(claudeProject.manifestPath, projectManifestPath);
+    assert.equal(claudeProject.totalChars, "claude-project".length + 5 + 4);
+
+    const opencodeProject = findEstimate("project", "opencode");
+    assert.equal(opencodeProject.manifestPath, projectManifestPath);
+    assert.deepEqual(opencodeProject.listedFields, [
+      "skillId",
+      "name",
+      "description",
+    ]);
+    assert.equal(
+      opencodeProject.totalChars,
+      "opencode-skill".length * 2 + 10 + 4,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor marks missing SKILL.md as unreadable on budget estimates (SM-005)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-doctor-unreadable-"));
+  try {
+    const home = join(root, "home");
+    const library = join(home, ".agents", "skills");
+    const project = join(root, "project");
+    const paths = getStatePaths(join(root, "data"));
+    await put(
+      join(library, "present", "SKILL.md"),
+      "---\nname: present\ndescription: ok\n---\n",
+    );
+    await put(
+      join(project, ".skill-manager.json"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            name: "present",
+            host: "claude",
+            mode: "link",
+            revisionHash: "a".repeat(64),
+          },
+          {
+            name: "missing",
+            host: "claude",
+            mode: "link",
+            revisionHash: "b".repeat(64),
+          },
+        ],
+      }),
+    );
+
+    const report = await runDoctor({
+      homeDir: home,
+      libraryDir: library,
+      paths,
+      projectDir: project,
+    });
+    assert.equal(report.budget.length, 1);
+    const estimate = report.budget[0];
+    assert.ok(estimate);
+    assert.equal(estimate.skillCount, 2);
+    assert.deepEqual(estimate.unreadableSkills, ["missing"]);
+    assert.equal(
+      estimate.totalChars,
+      "present".length + 2 + 4 + ("missing".length + 4),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("doctor stops treating rolled-back copies as owned (SM-002)", async () => {
   const root = await mkdtemp(join(tmpdir(), "prismctl-doctor-rollback-"));
   try {

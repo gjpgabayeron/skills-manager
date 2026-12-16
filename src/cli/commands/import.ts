@@ -16,6 +16,7 @@ import {
   listReceiptIds,
   readReceipt,
   receiptFilePath,
+  type ApplyReceipt,
 } from "../../core/receipts.js";
 import { scanLibrary } from "../../core/scan.js";
 import { hostRootDescriptors } from "../../hosts/registry.js";
@@ -57,6 +58,7 @@ export function importCommand(): Command {
       }
       const homeDir = options.home ?? defaultHomeDir();
       const library = resolveLibraryDir(homeDir, options.library);
+      const warnings: string[] = [];
       const prepareImport = async (): Promise<ImportPlan> => {
         const libraryEntries = await scanLibrary(library);
         const globalLock = await readGlobalSkillLock(
@@ -84,6 +86,8 @@ export function importCommand(): Command {
         );
         const paths = getPaths();
         const managedHashes = new Set<string>();
+        const removedTargets = new Set<string>();
+        const rolledBackReceipts = new Set<string>();
         for (const entry of await readJournalEntries(paths)) {
           const type = entry["type"];
           const hash = entry["hash"];
@@ -96,13 +100,46 @@ export function importCommand(): Command {
           ) {
             managedHashes.add(hash);
           }
+          if (type === "rollback") {
+            const removedTargetsRaw = entry["removedTargets"];
+            if (Array.isArray(removedTargetsRaw)) {
+              for (const target of removedTargetsRaw) {
+                if (typeof target === "string") removedTargets.add(target);
+              }
+            } else {
+              const receiptId = entry["receiptId"];
+              if (typeof receiptId === "string") {
+                rolledBackReceipts.add(receiptId);
+              }
+            }
+          }
         }
-        // Placement receipts also record managed Library revisions.
+        // Placement receipts record managed Library revisions only for
+        // entries that still own a placement: created entries not removed
+        // by a rollback journal record (mirrors doctor's ownership fold).
         for (const receiptId of await listReceiptIds(paths)) {
-          const receipt = await readReceipt(receiptFilePath(paths, receiptId));
-          for (const entry of receipt.entries) {
-            if (entry.revisionHash.length > 0) {
-              managedHashes.add(entry.revisionHash);
+          if (rolledBackReceipts.has(receiptId)) continue;
+          let receipt: ApplyReceipt;
+          try {
+            receipt = await readReceipt(receiptFilePath(paths, receiptId));
+          } catch (error) {
+            warnings.push(
+              `skipping receipt ${receiptId}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            continue;
+          }
+          for (const [index, entry] of receipt.entries.entries()) {
+            if (!entry.created) continue;
+            if (removedTargets.has(entry.targetPath)) continue;
+            const revisionHash: unknown = entry.revisionHash;
+            if (typeof revisionHash !== "string") {
+              warnings.push(
+                `skipping receipt ${receiptId} entry ${String(index)}: revisionHash is not a string`,
+              );
+              continue;
+            }
+            if (revisionHash.length > 0) {
+              managedHashes.add(revisionHash);
             }
           }
         }
@@ -116,6 +153,9 @@ export function importCommand(): Command {
       const plan = options.json
         ? await prepareImport()
         : await withSpinner(style, "Previewing import", prepareImport);
+      for (const warning of warnings) {
+        process.stderr.write(`${style.warn(`warning: ${warning}`)}\n`);
+      }
       if (options.json) {
         process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
       } else {

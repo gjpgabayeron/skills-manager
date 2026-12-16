@@ -28,7 +28,12 @@ import {
   snapshotDirForHash,
   type StatePaths,
 } from "../state/paths.js";
-import { hashTree, isVolatileDirName, isVolatileFileName } from "./hash.js";
+import {
+  hashTree,
+  isMissingPathError,
+  isVolatileDirName,
+  isVolatileFileName,
+} from "./hash.js";
 import {
   requiresAcknowledgement,
   scanSkillFolder,
@@ -64,9 +69,10 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
 
 /**
  * Map of relative path ("/" separated) → content digest, volatile paths
- * skipped. The walk mirrors `hashTree`'s contract (SM-002): broken links
- * and links escaping the root are excluded, and link/directory cycles are
- * not followed (ancestor realpaths are tracked).
+ * skipped. The walk mirrors `hashTree`'s contract (SM-002, R-003): missing/
+ * broken links and links escaping the root are excluded, link/directory
+ * cycles are not followed (ancestor realpaths are tracked), and non-missing
+ * symlink inspection/realpath failures propagate with cause.
  */
 async function buildFileMap(root: string): Promise<Map<string, string>> {
   const map = new Map<string, string>();
@@ -86,9 +92,18 @@ async function buildFileMap(root: string): Promise<Map<string, string>> {
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
       const lst = await lstat(full);
       if (lst.isSymbolicLink()) {
-        const target = await stat(full).catch(() => null);
+        const target = await stat(full).catch((error: unknown) => {
+          if (isMissingPathError(error)) return null;
+          throw new Error(`failed to inspect symlink target: ${relPath}`, {
+            cause: error,
+          });
+        });
         if (!target) continue;
-        const targetReal = await realpath(full);
+        const targetReal = await realpath(full).catch((error: unknown) => {
+          throw new Error(`failed to resolve symlink target: ${relPath}`, {
+            cause: error,
+          });
+        });
         if (!isInsideRoot(rootReal, targetReal)) continue;
         if (target.isDirectory()) {
           if (ancestors.has(targetReal)) continue;
@@ -508,6 +523,7 @@ export async function applyGuardedUpdate(
           upstreamHash: prepared.upstreamHash,
           flags: prepared.security.flags,
           scanComplete: prepared.security.complete,
+          skipped: prepared.security.skipped,
         });
         const flags = prepared.security.flags
           .map((f) => `${f.kind} (${f.severity}) at ${f.file}: ${f.detail}`)
@@ -570,6 +586,7 @@ export async function applyGuardedUpdate(
         highRisk: prepared.security.highRisk,
         scanComplete: prepared.security.complete,
         acknowledgedRisk: input.acknowledgeRisk === true,
+        skipped: prepared.security.skipped,
       });
 
       // Deletions deepest-first, then copies: type replacements
@@ -611,6 +628,7 @@ export async function applyGuardedUpdate(
         highRisk: prepared.security.highRisk,
         scanComplete: prepared.security.complete,
         acknowledgedRisk: input.acknowledgeRisk === true,
+        skipped: prepared.security.skipped,
       });
 
       // SM-008: report the post-apply Library hash, not the pre-apply one.

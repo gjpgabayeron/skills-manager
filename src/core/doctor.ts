@@ -9,8 +9,8 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import { hostRootDescriptors } from "../hosts/registry.js";
-import type { HostId } from "../hosts/types.js";
+import { getHostAdapter, hostRootDescriptors } from "../hosts/registry.js";
+import type { HostId, HostRootScope } from "../hosts/types.js";
 import {
   appendJournalEntry,
   readJournalEntries,
@@ -22,8 +22,12 @@ import {
   type StatePaths,
 } from "../state/paths.js";
 import { copyPristine } from "../sources/install.js";
-import { extractDescription, estimateProjectionCost } from "./budget.js";
-import type { BudgetEstimate } from "./budget.js";
+import {
+  estimateProjectionCost,
+  extractDescription,
+  extractWhenToUse,
+} from "./budget.js";
+import type { BudgetEstimate, BudgetSkillInput } from "./budget.js";
 import { scanHostPlacements, type DiscoveredSkill } from "./import-plan.js";
 import { parseManifest, type PrismManifest } from "./manifest.js";
 import {
@@ -297,22 +301,31 @@ export async function runDoctor(input: RunDoctorInput): Promise<DoctorReport> {
   // Budget estimates per manifest projection (FR-021, warn-only).
   const budget: BudgetEstimate[] = [];
   const projections: {
-    scope: "global" | "project";
+    scope: HostRootScope;
+    manifestPath: string;
     manifest: PrismManifest;
   }[] = [];
-  const globalManifest = await loadManifestIfPresent(
-    join(paths.dataDir, "manifest.json"),
-  );
-  if (globalManifest)
-    projections.push({ scope: "global", manifest: globalManifest });
-  if (projectDir !== undefined) {
-    const projectManifest = await loadManifestIfPresent(
-      join(projectDir, ".skill-manager.json"),
-    );
-    if (projectManifest)
-      projections.push({ scope: "project", manifest: projectManifest });
+  const globalManifestPath = join(paths.dataDir, "manifest.json");
+  const globalManifest = await loadManifestIfPresent(globalManifestPath);
+  if (globalManifest) {
+    projections.push({
+      scope: "global",
+      manifestPath: globalManifestPath,
+      manifest: globalManifest,
+    });
   }
-  for (const { manifest } of projections) {
+  if (projectDir !== undefined) {
+    const projectManifestPath = join(projectDir, ".skill-manager.json");
+    const projectManifest = await loadManifestIfPresent(projectManifestPath);
+    if (projectManifest) {
+      projections.push({
+        scope: "project",
+        manifestPath: projectManifestPath,
+        manifest: projectManifest,
+      });
+    }
+  }
+  for (const { scope, manifestPath, manifest } of projections) {
     const byHost = new Map<HostId, string[]>();
     for (const entry of manifest.entries) {
       const list = byHost.get(entry.host) ?? [];
@@ -320,20 +333,52 @@ export async function runDoctor(input: RunDoctorInput): Promise<DoctorReport> {
       byHost.set(entry.host, list);
     }
     for (const hostId of [...byHost.keys()].sort()) {
+      const adapter = getHostAdapter(hostId);
+      const defaultFields = new Set(adapter.budget.listing.defaultFields);
+      const hostRoot =
+        scope === "global"
+          ? adapter.globalWriteRoot(homeDir)
+          : adapter.projectWriteRoot(projectDir ?? "");
       const names = [...new Set(byHost.get(hostId) ?? [])].sort();
       const skills = await Promise.all(
-        names.map(async (name) => ({
-          name,
-          description: await readFile(
-            join(libraryDir, name, "SKILL.md"),
-            "utf8",
-          ).then(extractDescription, () => ""),
-        })),
+        names.map(async (name): Promise<BudgetSkillInput> => {
+          const location = join(hostRoot, name);
+          let text: string;
+          try {
+            text = await readFile(join(libraryDir, name, "SKILL.md"), "utf8");
+          } catch {
+            // Missing or unreadable SKILL.md is surfaced on the estimate
+            // instead of silently collapsing to an empty description (SM-005).
+            return {
+              name,
+              description: "",
+              ...(defaultFields.has("location") ? { location } : {}),
+              ...(defaultFields.has("skillId") ? { skillId: name } : {}),
+              unreadable: true,
+            };
+          }
+          return {
+            name,
+            description: extractDescription(text),
+            ...(defaultFields.has("whenToUse")
+              ? { whenToUse: extractWhenToUse(text) }
+              : {}),
+            ...(defaultFields.has("location") ? { location } : {}),
+            ...(defaultFields.has("skillId") ? { skillId: name } : {}),
+          };
+        }),
       );
-      budget.push(estimateProjectionCost(hostId, skills));
+      budget.push(
+        estimateProjectionCost(hostId, skills, { scope, manifestPath }),
+      );
     }
   }
-  budget.sort((a, b) => a.hostId.localeCompare(b.hostId));
+  budget.sort(
+    (a, b) =>
+      (a.scope ?? "").localeCompare(b.scope ?? "") ||
+      a.hostId.localeCompare(b.hostId) ||
+      (a.manifestPath ?? "").localeCompare(b.manifestPath ?? ""),
+  );
 
   const summary: DoctorReport["summary"] = {
     driftedLinked: findings.filter((f) => f.kind === "drifted-linked").length,

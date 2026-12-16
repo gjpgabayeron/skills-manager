@@ -463,3 +463,202 @@ test("location dedupe keys on physical target, keeping the Library facet", () =>
   assert.equal(plan.items[0]?.locations.length, 1);
   assert.equal(plan.items[0]?.locations[0]?.kind, "library");
 });
+
+test("folder placements under a symlinked host root dedupe with the Library", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-symlink-root-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await put(join(library, "lib-skill", "SKILL.md"), "# library\n");
+    await linkTo(library, join(home, ".claude", "skills"));
+
+    const libraryEntries = await scanLibrary(library);
+    const placements = await scanHostPlacements(
+      hostRootDescriptors({ homeDir: home }),
+    );
+    const plan = buildImportPlan({ libraryEntries, placements });
+    const item = plan.items.find((entry) => entry.name === "lib-skill");
+    assert.ok(item !== undefined);
+    assert.equal(item.action, "adopt");
+    assert.equal(item.locations.length, 1);
+    assert.equal(item.locations[0]?.kind, "library");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("discovery propagates non-benign root stat errors with cause", async () => {
+  const cause = Object.assign(new Error("permission denied"), {
+    code: "EACCES",
+  });
+  const root = join(tmpdir(), "prismctl-discovery-root-denied");
+  const fs = {
+    stat: (): Promise<{ isDirectory(): boolean }> => Promise.reject(cause),
+    lstat: () =>
+      Promise.resolve({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+      }),
+    readdir: () => Promise.resolve([]),
+    realpath: (path: string) => Promise.resolve(path),
+  };
+  await assert.rejects(
+    scanHostPlacements(
+      [
+        {
+          hostId: "claude",
+          scope: "global",
+          kind: "write",
+          root,
+          libraryMembership: false,
+        },
+      ],
+      fs,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, `failed to inspect ${root}`);
+      assert.equal((error as Error & { cause?: unknown }).cause, cause);
+      return true;
+    },
+  );
+});
+
+test("discovery propagates non-benign child lstat errors with cause", async () => {
+  const cause = Object.assign(new Error("permission denied"), {
+    code: "EACCES",
+  });
+  const root = join(tmpdir(), "prismctl-discovery-child-denied");
+  const fs = {
+    stat: () => Promise.resolve({ isDirectory: () => true }),
+    lstat: (): Promise<{
+      isSymbolicLink(): boolean;
+      isDirectory(): boolean;
+    }> => Promise.reject(cause),
+    readdir: () => Promise.resolve([{ name: "skill-a" }]),
+    realpath: (path: string) => Promise.resolve(path),
+  };
+  await assert.rejects(
+    scanHostPlacements(
+      [
+        {
+          hostId: "claude",
+          scope: "global",
+          kind: "write",
+          root,
+          libraryMembership: false,
+        },
+      ],
+      fs,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, `failed to inspect ${join(root, "skill-a")}`);
+      assert.equal((error as Error & { cause?: unknown }).cause, cause);
+      return true;
+    },
+  );
+});
+
+test("discovery propagates non-benign link target errors with cause", async () => {
+  const cause = Object.assign(new Error("permission denied"), {
+    code: "EACCES",
+  });
+  const root = join(tmpdir(), "prismctl-discovery-link-denied");
+  const linkPath = join(root, "linked-skill");
+  const fs = {
+    stat: (path: string) =>
+      path === root
+        ? Promise.resolve({ isDirectory: () => true })
+        : Promise.reject(cause),
+    lstat: () =>
+      Promise.resolve({
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+      }),
+    readdir: () => Promise.resolve([{ name: "linked-skill" }]),
+    realpath: (path: string) => Promise.resolve(path),
+  };
+  await assert.rejects(
+    scanHostPlacements(
+      [
+        {
+          hostId: "claude",
+          scope: "global",
+          kind: "write",
+          root,
+          libraryMembership: false,
+        },
+      ],
+      fs,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, `failed to inspect link ${linkPath}`);
+      assert.equal((error as Error & { cause?: unknown }).cause, cause);
+      return true;
+    },
+  );
+});
+
+test("discovery propagates readdir errors instead of returning an empty plan", async () => {
+  const cause = Object.assign(new Error("i/o error"), { code: "EIO" });
+  const root = join(tmpdir(), "prismctl-discovery-readdir-denied");
+  const fs = {
+    stat: () => Promise.resolve({ isDirectory: () => true }),
+    lstat: () =>
+      Promise.resolve({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+      }),
+    readdir: (): Promise<readonly { name: string }[]> => Promise.reject(cause),
+    realpath: (path: string) => Promise.resolve(path),
+  };
+  await assert.rejects(
+    scanHostPlacements(
+      [
+        {
+          hostId: "claude",
+          scope: "global",
+          kind: "write",
+          root,
+          libraryMembership: false,
+        },
+      ],
+      fs,
+    ),
+    (error: unknown) => {
+      assert.equal(error, cause);
+      return true;
+    },
+  );
+});
+
+test("scanLibrary wraps non-ENOENT root inspection errors with cause", async () => {
+  await assert.rejects(scanLibrary("\0"), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /failed to inspect library root/);
+    assert.ok((error as Error & { cause?: unknown }).cause instanceof Error);
+    return true;
+  });
+});
+
+test("scanLibrary propagates entry stat errors instead of skipping them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-scan-dead-entry-"));
+  try {
+    const library = join(root, "library");
+    await mkdir(library, { recursive: true });
+    const gone = join(root, "gone-target");
+    await put(join(gone, "SKILL.md"), "# gone\n");
+    await linkTo(gone, join(library, "dead-skill"));
+    await rm(gone, { recursive: true, force: true });
+    await assert.rejects(scanLibrary(library), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /failed to inspect library entry:/);
+      assert.ok(error.message.includes("dead-skill"));
+      assert.ok((error as Error & { cause?: unknown }).cause instanceof Error);
+      return true;
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

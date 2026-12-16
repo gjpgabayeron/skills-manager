@@ -78,10 +78,17 @@ export async function searchGitHub(
     const ownerLogin = isRecord(ownerRecord)
       ? stringField(ownerRecord, "login")
       : undefined;
-    const owner = ownerLogin ?? (fullName?.split("/")[0] || undefined);
+    const segments = fullName === undefined ? [] : fullName.split("/");
+    const owner = ownerLogin ?? (segments[0] || undefined);
     if (owner !== undefined) result.owner = owner;
-    const repo = fullName?.split("/")[1] ?? name;
-    result.repo = repo;
+    const fromFullName = segments[1];
+    const repo =
+      fromFullName !== undefined && fromFullName.length > 0
+        ? fromFullName
+        : name.includes("/")
+          ? undefined
+          : name;
+    if (repo !== undefined && repo.length > 0) result.repo = repo;
 
     results.push(result);
   }

@@ -15,10 +15,17 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
   hashTree,
+  isMissingPathError,
   isVolatileDirName,
   isVolatileFileName,
 } from "../core/hash.js";
-import { libraryStagingName } from "../core/scan.js";
+import {
+  libraryStagingName,
+  libraryStagingPrefix,
+  parseStagingName,
+  stagingName,
+  stagingPrefix,
+} from "../core/scan.js";
 import {
   requiresAcknowledgement,
   scanSkillFolder,
@@ -176,10 +183,11 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
 
 /**
  * Copies a skill folder excluding volatile paths at any depth. The walk
- * mirrors `hashTree`'s contract exactly (SM-002): broken links and links
- * escaping the source root are excluded, link loops are not followed, and
- * internal links are materialized as the content they point at — so the
- * hash of the copy equals the hash of the source.
+ * mirrors `hashTree`'s contract (SM-002, R-003): missing/broken links and
+ * links escaping the source root are excluded, link loops are not followed,
+ * internal links are materialized as the content they point at, and
+ * non-missing symlink inspection/realpath failures propagate with cause —
+ * so the hash of the copy equals the hash of the source.
  */
 export async function copyPristine(
   sourceDir: string,
@@ -190,6 +198,7 @@ export async function copyPristine(
   async function walk(
     srcAbs: string,
     destAbs: string,
+    relDir: string,
     ancestors: Set<string>,
   ): Promise<void> {
     const entries = await readdir(srcAbs, { withFileTypes: true });
@@ -200,17 +209,27 @@ export async function copyPristine(
       }
       const srcPath = join(srcAbs, entry.name);
       const destPath = join(destAbs, entry.name);
+      const relPath = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
       const lst = await lstat(srcPath);
       if (lst.isSymbolicLink()) {
-        const target = await stat(srcPath).catch(() => null);
+        const target = await stat(srcPath).catch((error: unknown) => {
+          if (isMissingPathError(error)) return null;
+          throw new Error(`failed to inspect symlink target: ${relPath}`, {
+            cause: error,
+          });
+        });
         if (!target) continue;
-        const targetReal = await realpath(srcPath);
+        const targetReal = await realpath(srcPath).catch((error: unknown) => {
+          throw new Error(`failed to resolve symlink target: ${relPath}`, {
+            cause: error,
+          });
+        });
         if (!isInsideRoot(rootReal, targetReal)) continue;
         if (target.isDirectory()) {
           if (ancestors.has(targetReal)) continue;
           await mkdir(destPath, { recursive: true });
           ancestors.add(targetReal);
-          await walk(srcPath, destPath, ancestors);
+          await walk(srcPath, destPath, relPath, ancestors);
           ancestors.delete(targetReal);
         } else if (target.isFile()) {
           await cp(srcPath, destPath, { dereference: true });
@@ -221,14 +240,14 @@ export async function copyPristine(
         await mkdir(destPath, { recursive: true });
         const dirReal = await realpath(srcPath);
         ancestors.add(dirReal);
-        await walk(srcPath, destPath, ancestors);
+        await walk(srcPath, destPath, relPath, ancestors);
         ancestors.delete(dirReal);
       } else if (lst.isFile()) {
         await cp(srcPath, destPath);
       }
     }
   }
-  await walk(sourceDir, destDir, new Set([rootReal]));
+  await walk(sourceDir, destDir, "", new Set([rootReal]));
 }
 
 /**
@@ -238,15 +257,12 @@ export async function copyPristine(
  * and a fresh copy is staged, verified, then renamed into place — a
  * snapshot directory is never observable in a partial state.
  */
-const STAGING_SUFFIX = /^(\d+)-\d+$/;
-
 /** Pid encoded in a staging entry suffix (`-<pid>-<timestamp>`), if any. */
 function stagingPid(entry: string, prefix: string): number | null {
-  if (!entry.startsWith(prefix)) return null;
-  const match = STAGING_SUFFIX.exec(entry.slice(prefix.length));
-  if (!match) return null;
-  const pid = Number(match[1]);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
+  const parsed = parseStagingName(entry);
+  if (parsed === null || parsed.pid <= 0) return null;
+  if (stagingPrefix(parsed.base) !== prefix) return null;
+  return parsed.pid;
 }
 
 /**
@@ -276,7 +292,7 @@ export async function ensureVerifiedSnapshot(
   snapshotDir: string,
   expectedHash: string,
 ): Promise<void> {
-  await cleanupStaleStaging(dirname(snapshotDir), `${expectedHash}.staging-`);
+  await cleanupStaleStaging(dirname(snapshotDir), stagingPrefix(expectedHash));
   const exists = await stat(snapshotDir).then(
     (info) => info.isDirectory(),
     () => false,
@@ -288,7 +304,7 @@ export async function ensureVerifiedSnapshot(
     await rm(snapshotDir, { recursive: true, force: true });
   }
   await mkdir(dirname(snapshotDir), { recursive: true });
-  const stagingDir = `${snapshotDir}.staging-${String(process.pid)}-${String(Date.now())}`;
+  const stagingDir = stagingName(snapshotDir, process.pid, Date.now());
   try {
     await copyPristine(sourceDir, stagingDir);
     const verify = (await hashTree(stagingDir)).hash;
@@ -447,7 +463,7 @@ export async function importFetchedSkill(
     const hash = (await hashTree(sourceDir)).hash;
     const libraryPath = join(libraryDir, name);
     const snapshotDir = snapshotDirForHash(paths, hash);
-    await cleanupStaleStaging(dirname(libraryPath), `.${name}.staging-`);
+    await cleanupStaleStaging(dirname(libraryPath), libraryStagingPrefix(name));
 
     let alreadyInstalled = false;
     const existing = await lstat(libraryPath).catch((error: unknown) => {
@@ -629,6 +645,7 @@ export async function installSkill(
         sourceKind: specish.kind,
         flags: security.flags,
         scanComplete: security.complete,
+        skipped: security.skipped,
       });
       throw new Error(
         security.highRisk
@@ -667,6 +684,7 @@ export async function installSkill(
         highRisk: security.highRisk,
         scanComplete: security.complete,
         acknowledgedRisk: input.acknowledgeRisk === true,
+        skipped: security.skipped,
       },
     });
 
