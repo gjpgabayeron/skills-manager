@@ -205,6 +205,12 @@ test("high-risk upstream is refused without acknowledgement and applies with it"
       acknowledgeRisk: true,
     });
     assert.match(await readFile(join(localDir, "SKILL.md"), "utf8"), /!`id`/);
+    const entry = (await readJournalEntries(paths)).find(
+      (e) => e["type"] === "update" && e["name"] === "alpha",
+    );
+    assert.equal(entry?.["highRisk"], true);
+    assert.equal(entry?.["scanComplete"], true);
+    assert.equal(entry?.["acknowledgedRisk"], true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -492,7 +498,10 @@ test("concurrent apply for the same skill is refused by the lock", async () => {
 test("incomplete security scan requires acknowledgement", async () => {
   const { root, upstream, libraryDir, paths } = await setup();
   try {
-    await put(join(upstream, "big.txt"), "a".repeat(2 * 1024 * 1024 + 1));
+    await put(
+      join(upstream, "many.txt"),
+      Array.from({ length: 250 }, () => "allowed-tools: Bash").join("\n"),
+    );
     const check = await checkGuardedUpdate({
       name: "alpha",
       libraryDir,

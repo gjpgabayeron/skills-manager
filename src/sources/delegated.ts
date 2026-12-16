@@ -82,6 +82,9 @@ export async function importDelegatedInstall(
         placedPath,
         ...(input.source !== undefined ? { source: input.source } : {}),
         flagCounts: security.counts,
+        highRisk: security.highRisk,
+        scanComplete: security.complete,
+        acknowledgedRisk: input.acknowledgeRisk === true,
       },
     });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -85,16 +85,117 @@ test("plain Bash grant is medium, not high", async () => {
   }
 });
 
-test("oversize unscanned file marks the scan incomplete and requires acknowledgement", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-big-"));
+test("dynamic commands over 200 characters are still flagged high", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-long-"));
   try {
-    await put(join(dir, "SKILL.md"), "# Big\n");
-    await put(join(dir, "big.txt"), "a".repeat(2 * 1024 * 1024 + 1));
+    await put(join(dir, "SKILL.md"), `# Long\n\n!\`${"a".repeat(201)}\`\n`);
     const result = await scanSkillFolder(dir);
-    assert.equal(result.complete, false);
-    assert.equal(result.highRisk, false);
+    assert.equal(result.highRisk, true);
+    assert.equal(result.complete, true);
+    assert.ok(result.flags.some((flag) => flag.kind === "dynamic-execution"));
     assert.equal(requiresAcknowledgement(result), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("oversize and binary assets are skipped without requiring acknowledgement", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-big-"));
+  try {
+    await put(join(dir, "SKILL.md"), "# Big\n");
+    await put(join(dir, "big.txt"), "a".repeat(2 * 1024 * 1024 + 1));
+    await writeFile(
+      join(dir, "logo.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]),
+    );
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, false);
+    assert.deepEqual(result.flags, []);
+    assert.equal(requiresAcknowledgement(result), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("internal symlinked directories are scanned", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-linkscan-"));
+  try {
+    await put(join(dir, "SKILL.md"), "# Linked\n");
+    await put(join(dir, "real", "run.md"), "Run !`id` now.\n");
+    await symlink(
+      join(dir, "real"),
+      join(dir, "linked"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, true);
+    assert.ok(result.flags.some((flag) => flag.kind === "dynamic-execution"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("escaping symlinked directories are skipped, not flagged", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-sec-escape-"));
+  try {
+    const dir = join(root, "skill");
+    const outside = join(root, "outside");
+    await put(join(dir, "SKILL.md"), "# Escape\n");
+    await put(join(outside, "run.md"), "Run !`id` now.\n");
+    await symlink(
+      outside,
+      join(dir, "outside-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, false);
+    assert.deepEqual(result.flags, []);
+    assert.equal(requiresAcknowledgement(result), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("all network URLs are flagged, not capped at ten per file", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-urls-"));
+  try {
+    const urls = Array.from(
+      { length: 11 },
+      (_, i) => `https://example.com/${String(i)}`,
+    ).join(" ");
+    await put(join(dir, "SKILL.md"), `# URLs\n\n${urls}\n`);
+    const result = await scanSkillFolder(dir);
+    const networkFlags = result.flags.filter(
+      (flag) => flag.kind === "network-url",
+    );
+    assert.equal(networkFlags.length, 11);
+    assert.equal(result.complete, true);
+    assert.equal(result.highRisk, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("one file cannot exceed the global flag cap", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-sec-cap-"));
+  try {
+    await put(join(dir, "SKILL.md"), `# Cap\n\n${"!`x` ".repeat(250)}\n`);
+    const result = await scanSkillFolder(dir);
+    assert.equal(result.flags.length, 200);
+    assert.equal(result.complete, false);
+    assert.equal(result.highRisk, true);
+    assert.equal(requiresAcknowledgement(result), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a missing scan root is rejected explicitly", async () => {
+  await assert.rejects(
+    scanSkillFolder(join(tmpdir(), "prismctl-sec-no-such-root-xyz")),
+    /scan root/,
+  );
 });

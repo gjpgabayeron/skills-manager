@@ -663,6 +663,9 @@ export async function installSkill(
           ? { folderPath: input.folderPath }
           : {}),
         flagCounts: security.counts,
+        highRisk: security.highRisk,
+        scanComplete: security.complete,
+        acknowledgedRisk: input.acknowledgeRisk === true,
       },
     });
 

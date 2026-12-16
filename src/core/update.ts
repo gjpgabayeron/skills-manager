@@ -603,6 +603,10 @@ export async function applyGuardedUpdate(
         upstreamChanges: prepared.upstreamChanges,
         localChanges: prepared.localChanges,
         snapshotDir,
+        flagCounts: prepared.security.counts,
+        highRisk: prepared.security.highRisk,
+        scanComplete: prepared.security.complete,
+        acknowledgedRisk: input.acknowledgeRisk === true,
       });
 
       // SM-008: report the post-apply Library hash, not the pre-apply one.

@@ -125,6 +125,12 @@ test("high-risk skill is rejected with zero writes until acknowledged", async ()
     });
     assert.equal(acked.security.highRisk, true);
     assert.equal(await exists(join(libraryDir, "risky", "SKILL.md")), true);
+    const entry = (await readJournalEntries(paths)).find(
+      (e) => e["type"] === "install" && e["name"] === "risky",
+    );
+    assert.equal(entry?.["highRisk"], true);
+    assert.equal(entry?.["scanComplete"], true);
+    assert.equal(entry?.["acknowledgedRisk"], true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -222,6 +228,12 @@ test("delegated import requires acknowledgement for high-risk skills", async () 
     });
     assert.equal(acked.security.highRisk, true);
     assert.equal(await exists(join(libraryDir, "risky", "SKILL.md")), true);
+    const entry = (await readJournalEntries(paths)).find(
+      (e) => e["type"] === "delegated-import" && e["name"] === "risky",
+    );
+    assert.equal(entry?.["highRisk"], true);
+    assert.equal(entry?.["scanComplete"], true);
+    assert.equal(entry?.["acknowledgedRisk"], true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
