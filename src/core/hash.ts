@@ -117,6 +117,12 @@ function isInside(rootReal: string, candidateReal: string): boolean {
   return candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
 }
 
+function errorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null && "code" in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+}
+
 interface CollectedFile {
   rel: string;
   abs: string;
@@ -141,11 +147,21 @@ async function walk(
       let targetStat;
       try {
         targetStat = await stat(abs);
-      } catch {
-        warnings.push(`broken link excluded from hash: ${rel}`);
-        continue;
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          warnings.push(`broken link excluded from hash: ${rel}`);
+          continue;
+        }
+        throw new Error(`failed to inspect symlink target: ${rel}`, {
+          cause: error,
+        });
       }
-      const targetReal = await realpath(abs);
+      const targetReal = await realpath(abs).catch((error: unknown) => {
+        throw new Error(`failed to resolve symlink target: ${rel}`, {
+          cause: error,
+        });
+      });
       if (!isInside(rootReal, targetReal)) {
         warnings.push(`link escapes skill folder, excluded: ${rel}`);
         continue;
@@ -211,7 +227,18 @@ async function walk(
 }
 
 export async function hashTree(root: string): Promise<TreeHashResult> {
-  const rootReal = await realpath(root);
+  const rootStat = await stat(root).catch((error: unknown) => {
+    if (errorCode(error) === "ENOENT") {
+      throw new Error(`hash root not found: ${root}`, { cause: error });
+    }
+    throw new Error(`failed to inspect hash root: ${root}`, { cause: error });
+  });
+  if (!rootStat.isDirectory()) {
+    throw new Error(`hash root is not a directory: ${root}`);
+  }
+  const rootReal = await realpath(root).catch((error: unknown) => {
+    throw new Error(`failed to resolve hash root: ${root}`, { cause: error });
+  });
   const collected: CollectedFile[] = [];
   const ignoredVolatile: string[] = [];
   const warnings: string[] = [];
@@ -232,6 +259,17 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
   const digest = createHash("sha256");
   const hashedFiles: HashedFile[] = [];
   for (const file of collected) {
+    const fileReal = await realpath(file.abs).catch((error: unknown) => {
+      throw new Error(`failed to resolve file during hash: ${file.rel}`, {
+        cause: error,
+      });
+    });
+    if (!isInside(rootReal, fileReal)) {
+      warnings.push(
+        `link escapes skill folder at read time, excluded: ${file.rel}`,
+      );
+      continue;
+    }
     const raw = await readFile(file.abs);
     const isText = !raw.includes(0);
     const content = isText ? normalizeCrlf(raw) : raw;
@@ -247,6 +285,6 @@ export async function hashTree(root: string): Promise<TreeHashResult> {
     hash: collected.length === 0 ? EMPTY_TREE_HASH : digest.digest("hex"),
     files: hashedFiles,
     ignoredVolatile: ignoredVolatile.sort(),
-    warnings,
+    warnings: warnings.sort(),
   };
 }

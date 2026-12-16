@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -93,6 +93,106 @@ test("volatile files are excluded from the hash but listed", async () => {
     assert.ok(result.ignoredVolatile.includes("__pycache__"));
     assert.ok(result.ignoredVolatile.includes("package-lock.json"));
     assert.ok(result.ignoredVolatile.includes("sub/node_modules"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function linkDir(target: string, linkPath: string): Promise<void> {
+  await symlink(
+    target,
+    linkPath,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+}
+
+test("internal symlinked directories are hashed and volatile-named links excluded", async () => {
+  const dir = await tempDir();
+  try {
+    await put(dir, "real/SKILL.md", "# real\n");
+    await linkDir(join(dir, "real"), join(dir, "alias"));
+    await linkDir(join(dir, "real"), join(dir, "node_modules"));
+    const result = await hashTree(dir);
+    const paths = result.files.map((f) => f.path);
+    assert.ok(paths.includes("real/SKILL.md"));
+    assert.ok(paths.includes("alias/SKILL.md"));
+    assert.ok(!paths.some((p) => p.startsWith("node_modules/")));
+    assert.ok(result.ignoredVolatile.includes("node_modules"));
+    assert.deepEqual(result.warnings, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("escaping symlinks are excluded with sorted warnings", async () => {
+  const dir = await tempDir();
+  const outside = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# hi\n");
+    await put(outside, "secret.txt", "outside\n");
+    await linkDir(outside, join(dir, "zeta"));
+    await linkDir(outside, join(dir, "alpha"));
+    const result = await hashTree(dir);
+    assert.deepEqual(
+      result.files.map((f) => f.path),
+      ["SKILL.md"],
+    );
+    assert.deepEqual(result.warnings, [
+      "link escapes skill folder, excluded: alpha",
+      "link escapes skill folder, excluded: zeta",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("symlink loops are excluded with a loop warning", async () => {
+  const dir = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# root\n");
+    await mkdir(join(dir, "sub"));
+    await linkDir(dir, join(dir, "sub", "loop"));
+    const result = await hashTree(dir);
+    assert.deepEqual(
+      result.files.map((f) => f.path),
+      ["SKILL.md"],
+    );
+    assert.ok(
+      result.warnings.includes("link loop excluded from hash: sub/loop"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("broken symlinks are excluded with a broken-link warning", async () => {
+  const dir = await tempDir();
+  const gone = await tempDir();
+  try {
+    await put(dir, "SKILL.md", "# hi\n");
+    await linkDir(gone, join(dir, "dangling"));
+    await rm(gone, { recursive: true, force: true });
+    const result = await hashTree(dir);
+    assert.deepEqual(
+      result.files.map((f) => f.path),
+      ["SKILL.md"],
+    );
+    assert.ok(
+      result.warnings.includes("broken link excluded from hash: dangling"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("hashTree rejects missing and non-directory roots with domain errors", async () => {
+  const dir = await tempDir();
+  try {
+    await assert.rejects(hashTree(join(dir, "missing")), /hash root not found/);
+    const file = join(dir, "file.txt");
+    await writeFile(file, "x\n");
+    await assert.rejects(hashTree(file), /hash root is not a directory/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
