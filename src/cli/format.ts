@@ -136,11 +136,29 @@ export function formatPlanHuman(plan: PlacementPlan, notes: string[]): string {
   return `${lines.join("\n")}\n`;
 }
 
+function formatSkippedSummary(result: SecurityScanResult): string {
+  const skipped = result.skipped;
+  if (skipped === undefined) return "";
+  const parts: string[] = [];
+  if (skipped.binary > 0) parts.push(`binary=${String(skipped.binary)}`);
+  if (skipped.oversize > 0) parts.push(`oversize=${String(skipped.oversize)}`);
+  if (skipped.brokenLinks > 0) {
+    parts.push(`broken-links=${String(skipped.brokenLinks)}`);
+  }
+  if (skipped.escapingLinks > 0) {
+    parts.push(`escaping-links=${String(skipped.escapingLinks)}`);
+  }
+  return parts.length > 0 ? ` · skipped: ${style.dim(parts.join(" "))}` : "";
+}
+
 export function formatSecuritySummary(result: SecurityScanResult): string {
+  const skipped = formatSkippedSummary(result);
   if (result.flags.length === 0) {
-    return result.complete === false
-      ? `security: ${style.yellow("no flags, but scan incomplete — acknowledgement required")}`
-      : `security: ${style.green("no flags")}`;
+    return (
+      (result.complete === false
+        ? `security: ${style.yellow("no flags, but scan incomplete — acknowledgement required")}`
+        : `security: ${style.green("no flags")}`) + skipped
+    );
   }
   const bySeverity = new Map<string, number>();
   const byKind = new Map<string, number>();
@@ -159,7 +177,7 @@ export function formatSecuritySummary(result: SecurityScanResult): string {
     `security: ${result.flags.length} flag(s) ` +
     `high=${style.red(String(bySeverity.get("high") ?? 0))} ` +
     `medium=${style.yellow(String(bySeverity.get("medium") ?? 0))} ` +
-    `low=${style.dim(String(bySeverity.get("low") ?? 0))} (${kinds})${ack}`
+    `low=${style.dim(String(bySeverity.get("low") ?? 0))} (${kinds})${ack}${skipped}`
   );
 }
 

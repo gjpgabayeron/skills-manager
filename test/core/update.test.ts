@@ -355,6 +355,10 @@ test("no-op reapply writes no duplicate update journal entry; intent is journale
     );
     assert.equal(started.length, 1);
     assert.equal(started[0]?.["upstreamHash"], first.upstreamHash);
+    assert.equal(started[0]?.["highRisk"], false);
+    assert.equal(started[0]?.["scanComplete"], true);
+    assert.equal(started[0]?.["acknowledgedRisk"], false);
+    assert.deepEqual(started[0]?.["flagCounts"], {});
     const updates = entries.filter(
       (e) => e["type"] === "update" && e["name"] === "alpha",
     );

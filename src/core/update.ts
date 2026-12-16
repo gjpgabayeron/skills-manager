@@ -566,6 +566,10 @@ export async function applyGuardedUpdate(
         upstreamChanges: prepared.upstreamChanges,
         localChanges: prepared.localChanges,
         snapshotDir,
+        flagCounts: prepared.security.counts,
+        highRisk: prepared.security.highRisk,
+        scanComplete: prepared.security.complete,
+        acknowledgedRisk: input.acknowledgeRisk === true,
       });
 
       // Deletions deepest-first, then copies: type replacements

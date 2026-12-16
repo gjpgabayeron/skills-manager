@@ -25,6 +25,12 @@ test("clean skill produces no flags", async () => {
     assert.equal(result.highRisk, false);
     assert.equal(result.complete, true);
     assert.equal(requiresAcknowledgement(result), false);
+    assert.deepEqual(result.skipped, {
+      binary: 0,
+      oversize: 0,
+      brokenLinks: 0,
+      escapingLinks: 0,
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -113,6 +119,8 @@ test("oversize and binary assets are skipped without requiring acknowledgement",
     assert.equal(result.highRisk, false);
     assert.deepEqual(result.flags, []);
     assert.equal(requiresAcknowledgement(result), false);
+    assert.equal(result.skipped.oversize, 1);
+    assert.equal(result.skipped.binary, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -154,6 +162,7 @@ test("escaping symlinked directories are skipped, not flagged", async () => {
     assert.equal(result.highRisk, false);
     assert.deepEqual(result.flags, []);
     assert.equal(requiresAcknowledgement(result), false);
+    assert.equal(result.skipped.escapingLinks, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

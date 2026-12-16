@@ -434,6 +434,78 @@ test("dangling started intents are reconciled and stale staging cleaned", async 
   }
 });
 
+test("incomplete scans require acknowledgement for install and delegated import", async () => {
+  const fixtureContents = `# Big\n\n${"allowed-tools: Bash\n".repeat(250)}`;
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-incomplete-"));
+  try {
+    const source = join(root, "src", "big");
+    await put(join(source, "SKILL.md"), fixtureContents);
+    const { libraryDir, paths } = fixture(root);
+
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /could not be fully scanned/,
+    );
+    assert.equal(await exists(join(libraryDir, "big")), false);
+    assert.equal(await exists(paths.snapshotsDir), false);
+    const refused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "install-refused" &&
+        e["name"] === "big" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.equal(refused?.["scanComplete"], false);
+    assert.ok(
+      (refused?.["flags"] as Array<{ kind: string }> | undefined)?.length,
+    );
+
+    const installed = await installSkill({
+      spec: source,
+      libraryDir,
+      paths,
+      acknowledgeRisk: true,
+    });
+    assert.equal(installed.security.highRisk, false);
+    assert.equal(installed.security.complete, false);
+    const installEntry = (await readJournalEntries(paths)).find(
+      (e) => e["type"] === "install" && e["name"] === "big",
+    );
+    assert.equal(installEntry?.["highRisk"], false);
+    assert.equal(installEntry?.["scanComplete"], false);
+    assert.equal(installEntry?.["acknowledgedRisk"], true);
+
+    const placed = join(root, ".claude", "skills", "big-delegated");
+    await put(join(placed, "SKILL.md"), fixtureContents);
+    await assert.rejects(
+      importDelegatedInstall({ placedPath: placed, libraryDir, paths }),
+      /could not be fully scanned/,
+    );
+    assert.equal(await exists(join(libraryDir, "big-delegated")), false);
+    const delegatedRefused = (await readJournalEntries(paths)).find(
+      (e) =>
+        e["type"] === "install-refused" &&
+        e["name"] === "big-delegated" &&
+        e["reason"] === "acknowledgement-required",
+    );
+    assert.equal(delegatedRefused?.["scanComplete"], false);
+    const delegated = await importDelegatedInstall({
+      placedPath: placed,
+      libraryDir,
+      paths,
+      acknowledgeRisk: true,
+    });
+    assert.equal(delegated.security.complete, false);
+    assert.equal(delegated.security.highRisk, false);
+    const delegatedEntry = (await readJournalEntries(paths)).find(
+      (e) => e["type"] === "delegated-import" && e["name"] === "big-delegated",
+    );
+    assert.equal(delegatedEntry?.["scanComplete"], false);
+    assert.equal(delegatedEntry?.["acknowledgedRisk"], true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a stale lock whose owner pid is dead is reclaimed", async () => {
   const root = await mkdtemp(join(tmpdir(), "prismctl-install-stalelock-"));
   try {
