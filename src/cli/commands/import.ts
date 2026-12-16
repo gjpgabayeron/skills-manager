@@ -12,6 +12,11 @@ import {
   readGlobalSkillLock,
   readProjectSkillsLock,
 } from "../../core/locks.js";
+import {
+  listReceiptIds,
+  readReceipt,
+  receiptFilePath,
+} from "../../core/receipts.js";
 import { scanLibrary } from "../../core/scan.js";
 import { hostRootDescriptors } from "../../hosts/registry.js";
 import { readJournalEntries } from "../../state/journal.js";
@@ -77,8 +82,9 @@ export function importCommand(): Command {
               : { projectDir: options.project }),
           }),
         );
+        const paths = getPaths();
         const managedHashes = new Set<string>();
-        for (const entry of await readJournalEntries(getPaths())) {
+        for (const entry of await readJournalEntries(paths)) {
           const type = entry["type"];
           const hash = entry["hash"];
           if (
@@ -89,6 +95,15 @@ export function importCommand(): Command {
             typeof hash === "string"
           ) {
             managedHashes.add(hash);
+          }
+        }
+        // Placement receipts also record managed Library revisions.
+        for (const receiptId of await listReceiptIds(paths)) {
+          const receipt = await readReceipt(receiptFilePath(paths, receiptId));
+          for (const entry of receipt.entries) {
+            if (entry.revisionHash.length > 0) {
+              managedHashes.add(entry.revisionHash);
+            }
           }
         }
         return buildImportPlan({

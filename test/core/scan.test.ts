@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -39,4 +46,27 @@ test("scan rejects a missing library root", async () => {
     scanLibrary(join(tmpdir(), "prismctl-no-such-library-xyz")),
     /library not found/,
   );
+});
+
+test("scan exposes the resolved targetPath for symlinked library roots", async () => {
+  const realLib = await mkdtemp(join(tmpdir(), "prismctl-scan-real-"));
+  const linkParent = await mkdtemp(join(tmpdir(), "prismctl-scan-link-"));
+  try {
+    await put(realLib, "alpha/SKILL.md", "# Alpha\n");
+    const linkLib = join(linkParent, "library-link");
+    await symlink(
+      realLib,
+      linkLib,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const entries = await scanLibrary(linkLib);
+    assert.equal(entries.length, 1);
+    assert.equal(
+      entries[0]?.targetPath,
+      await realpath(join(realLib, "alpha")),
+    );
+  } finally {
+    await rm(realLib, { recursive: true, force: true });
+    await rm(linkParent, { recursive: true, force: true });
+  }
 });

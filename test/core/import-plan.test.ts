@@ -304,6 +304,71 @@ test("lock provenance matches comparable revisions, not names of conflicts", () 
   assert.equal(conflict.items[0]?.provenance.manual, true);
 });
 
+test("single-hash conflict with a broken location gets manual provenance", () => {
+  const hash = "a".repeat(64);
+  const plan = buildImportPlan({
+    libraryEntries: [],
+    placements: [
+      {
+        name: "skill-a",
+        path: "/host/a",
+        hash,
+        kind: "folder",
+        root: "/host",
+      },
+      {
+        name: "skill-a",
+        path: "/host/b",
+        hash: null,
+        kind: "linked",
+        root: "/host",
+        brokenLink: true,
+      },
+    ],
+    lockEntries: [
+      {
+        name: "skill-a",
+        source: "github:owner/repo",
+        folderHash: hash,
+        folderHashKind: "computed-hash",
+      },
+    ],
+  });
+  const item = plan.items[0];
+  assert.equal(item?.action, "conflict");
+  assert.equal(item?.provenance.manual, true);
+  assert.equal(item?.provenance.source, undefined);
+});
+
+test("library entries dedupe with linked placements by physical target path", () => {
+  const hash = "c".repeat(64);
+  const plan = buildImportPlan({
+    libraryEntries: [
+      {
+        name: "linked-skill",
+        path: "/symlink/lib/linked-skill",
+        targetPath: "/real/lib/linked-skill",
+        hash,
+        fileCount: 1,
+        ignoredVolatile: [],
+        warnings: [],
+      },
+    ],
+    placements: [
+      {
+        name: "linked-skill",
+        path: "/home/.claude/skills/linked-skill",
+        hash,
+        kind: "linked",
+        targetPath: "/real/lib/linked-skill",
+        root: "/home/.claude/skills",
+      },
+    ],
+  });
+  assert.equal(plan.items[0]?.locations.length, 1);
+  assert.equal(plan.items[0]?.locations[0]?.kind, "library");
+});
+
 test("location dedupe keys on physical target, keeping the Library facet", () => {
   const libraryHash = "c".repeat(64);
   const plan = buildImportPlan({

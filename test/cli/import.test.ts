@@ -65,6 +65,7 @@ async function treeDigest(root: string): Promise<string> {
 
 test("cli import --json previews read-only and surfaces divergence", async () => {
   const home = await mkdtemp(join(tmpdir(), "prismctl-cli-home-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "prismctl-cli-home-data-"));
   try {
     await put(
       join(home, ".agents", "skills", "lib-skill", "SKILL.md"),
@@ -76,13 +77,10 @@ test("cli import --json previews read-only and surfaces divergence", async () =>
     );
 
     const before = await treeDigest(home);
-    const { stdout } = await execFileAsync(process.execPath, [
-      cliPath,
-      "import",
-      "--home",
-      home,
-      "--json",
-    ]);
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
     const after = await treeDigest(home);
     assert.equal(after, before, "cli import must perform zero writes");
 
@@ -92,21 +90,17 @@ test("cli import --json previews read-only and surfaces divergence", async () =>
     assert.equal(plan.items[0]?.action, "conflict");
   } finally {
     await rm(home, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
 
 test("cli import --apply is refused until Phase 3", async () => {
   const home = await mkdtemp(join(tmpdir(), "prismctl-cli-apply-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "prismctl-cli-apply-data-"));
   try {
     await mkdir(join(home, ".agents", "skills"), { recursive: true });
     await assert.rejects(
-      execFileAsync(process.execPath, [
-        cliPath,
-        "import",
-        "--home",
-        home,
-        "--apply",
-      ]),
+      runCli(["import", "--home", home, "--apply"], dataDir),
       (error: unknown) => {
         const err = error as {
           code?: unknown;
@@ -123,6 +117,7 @@ test("cli import --apply is refused until Phase 3", async () => {
     );
   } finally {
     await rm(home, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
 
@@ -139,6 +134,56 @@ test("cli import wires managed hashes from the journal", async () => {
       name: "managed-skill",
       hash,
     });
+
+    const { stdout } = await runCli(
+      ["import", "--home", home, "--json"],
+      dataDir,
+    );
+    const plan = JSON.parse(stdout) as ImportPlan;
+    assert.equal(plan.summary.alreadyManaged, 1);
+    assert.equal(plan.items[0]?.action, "already-managed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli import folds managed hashes from placement receipts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-receipt-"));
+  const home = join(root, "home");
+  const dataDir = join(root, "data");
+  try {
+    const skillDir = join(home, ".agents", "skills", "receipt-skill");
+    await put(join(skillDir, "SKILL.md"), "# receipt\n");
+    const hash = (await hashTree(skillDir)).hash;
+    const paths = getStatePaths(dataDir);
+    await mkdir(paths.receiptsDir, { recursive: true });
+    const receiptId = "receipt-1";
+    await writeFile(
+      join(paths.receiptsDir, `${receiptId}.json`),
+      JSON.stringify({
+        version: 1,
+        id: receiptId,
+        ts: "2026-12-16T00:00:00.000Z",
+        scope: "global",
+        status: "complete",
+        warnings: [],
+        entries: [
+          {
+            name: "receipt-skill",
+            host: "claude",
+            scope: "global",
+            mode: "link",
+            action: "link",
+            targetPath: "/tmp/place",
+            sourcePath: "/tmp/source",
+            revisionHash: hash,
+            before: { kind: "absent" },
+            after: { kind: "link", hash },
+            created: true,
+          },
+        ],
+      }),
+    );
 
     const { stdout } = await runCli(
       ["import", "--home", home, "--json"],

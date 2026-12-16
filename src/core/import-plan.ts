@@ -75,11 +75,19 @@ export interface ImportPlanInput {
   lockEntries?: readonly UpstreamLockEntry[];
 }
 
+function pathErrorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null && "code" in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+}
+
 async function pathExistsAsDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
-  } catch {
-    return false;
+  } catch (error) {
+    const code = pathErrorCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw new Error(`failed to inspect ${path}`, { cause: error });
   }
 }
 
@@ -91,18 +99,21 @@ async function discoverInRoot(
   const dirents = await readdir(descriptor.root, { withFileTypes: true });
   for (const dirent of dirents) {
     const childPath = join(descriptor.root, dirent.name);
-    const childStat = await lstat(childPath).catch(() => undefined);
-    if (childStat === undefined) continue;
+    let childStat;
+    try {
+      childStat = await lstat(childPath);
+    } catch (error) {
+      const code = pathErrorCode(error);
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw new Error(`failed to inspect ${childPath}`, { cause: error });
+    }
 
     if (childStat.isSymbolicLink()) {
       let targetStat;
       try {
         targetStat = await stat(childPath);
       } catch (error) {
-        const code =
-          typeof error === "object" && error !== null && "code" in error
-            ? (error as { code?: unknown }).code
-            : undefined;
+        const code = pathErrorCode(error);
         if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
           throw new Error(`failed to inspect link ${childPath}`, {
             cause: error,
@@ -247,6 +258,9 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
       path: entry.path,
       hash: entry.hash,
       kind: "library",
+      ...(entry.targetPath !== undefined
+        ? { targetPath: entry.targetPath }
+        : {}),
       root: entry.path,
     });
   }
@@ -286,7 +300,6 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     const hasNullHash = uniqueLocations.some(
       (location) => location.hash === null,
     );
-    const provenance = provenanceFor(name, hashes, input.lockEntries);
 
     let action: ImportActionKind;
     let reason: string;
@@ -316,6 +329,10 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
         : "host-only folder proposed for adoption into the Library";
     }
 
+    const provenance =
+      action === "conflict"
+        ? { manual: true }
+        : provenanceFor(name, hashes, input.lockEntries);
     items.push({
       name,
       action,

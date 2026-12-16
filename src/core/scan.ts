@@ -1,4 +1,4 @@
-import { access, readdir, stat } from "node:fs/promises";
+import { access, readdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { hashTree } from "./hash.js";
 
@@ -13,6 +13,8 @@ export interface SkillInventoryEntry {
   /** Folder name — a mutable label, never identity. */
   name: string;
   path: string;
+  /** Physical folder this path resolves to, for cross-root dedupe. */
+  targetPath?: string;
   hash: string;
   fileCount: number;
   ignoredVolatile: string[];
@@ -66,6 +68,7 @@ export async function scanLibrary(
     entries.push({
       name: dirent.name,
       path: childPath,
+      targetPath: await realpath(childPath).catch(() => childPath),
       hash: result.hash,
       fileCount: result.files.length,
       ignoredVolatile: result.ignoredVolatile,
