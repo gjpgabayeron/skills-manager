@@ -9,11 +9,51 @@ import { searchGitHub } from "../../sources/github.js";
 import { searchSkillsSh } from "../../sources/skills-sh.js";
 import {
   annotateSearchResults,
+  type LibraryProvenance,
   type SearchResult,
 } from "../../sources/types.js";
-import { defaultHomeDir, resolveLibraryDir, style } from "../context.js";
+import { readJournalEntries } from "../../state/journal.js";
+import {
+  defaultHomeDir,
+  getPaths,
+  resolveLibraryDir,
+  style,
+} from "../context.js";
 import { emitFrame } from "../format.js";
 import { withSpinner } from "../style.js";
+
+function journalLibraryProvenance(
+  entries: readonly Record<string, unknown>[],
+): LibraryProvenance[] {
+  const records: LibraryProvenance[] = [];
+  for (const entry of entries) {
+    const type = entry["type"];
+    if (
+      type !== "install" &&
+      type !== "delegated-import" &&
+      type !== "update"
+    ) {
+      continue;
+    }
+    const name = entry["name"];
+    if (typeof name !== "string") continue;
+    const record: LibraryProvenance = { name };
+    for (const field of [
+      "source",
+      "sourceUrl",
+      "localPath",
+      "placedPath",
+      "folderPath",
+      "owner",
+      "repo",
+    ] as const) {
+      const value = entry[field];
+      if (typeof value === "string") record[field] = value;
+    }
+    records.push(record);
+  }
+  return records;
+}
 
 interface SearchOptions {
   source: string;
@@ -89,9 +129,13 @@ export function searchCommand(): Command {
         if (attempted > 0 && results.length === 0 && errors.length > 0) {
           throw new Error(errors[0]);
         }
+        const libraryProvenance = journalLibraryProvenance(
+          await readJournalEntries(getPaths()),
+        );
         return annotateSearchResults(results, {
           libraryEntries,
           placements,
+          libraryProvenance,
         });
       };
       const searchMessage =
@@ -108,11 +152,22 @@ export function searchCommand(): Command {
       } else {
         emitFrame(style.intro("prismctl search"));
         for (const item of annotated) {
+          const placements =
+            item.library.placements.length > 0
+              ? ` placements:${item.library.placements.join(",")}`
+              : "";
           const state = item.library.installed
-            ? `installed ${(item.library.revisionHash ?? "").slice(0, 12)}${item.library.placements.length > 0 ? ` placements:${item.library.placements.join(",")}` : ""}`
-            : "not installed";
+            ? item.library.ambiguous
+              ? `name match (ambiguous)${placements}`
+              : `installed ${(item.library.revisionHash ?? "").slice(0, 12)}${placements}`
+            : `not installed${placements}`;
+          const styled = item.library.installed
+            ? item.library.ambiguous
+              ? style.yellow(state)
+              : style.green(state)
+            : style.dim(state);
           console.log(
-            `${item.source}\t${item.name}\t${item.library.installed ? style.green(state) : style.dim(state)}\t${item.description ?? ""}`,
+            `${item.source}\t${item.name}\t${styled}\t${item.description ?? ""}`,
           );
         }
         emitFrame(style.outro(`${annotated.length} result(s)`));

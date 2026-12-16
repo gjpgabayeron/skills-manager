@@ -78,7 +78,7 @@ test("github client parses repository search items", async () => {
   assert.equal(results[0]?.repo, "agent-skills");
 });
 
-test("annotateSearchResults marks installed skills and placements", () => {
+test("annotateSearchResults marks name-only matches as ambiguous and includes placements", () => {
   const results: SearchResult[] = [
     { source: "github", id: "a/alpha", name: "alpha" },
     { source: "github", id: "b/beta", name: "beta" },
@@ -104,11 +104,109 @@ test("annotateSearchResults marks installed skills and placements", () => {
         scope: "global",
         root: "/lib",
       },
+      {
+        name: "alpha",
+        path: "/home/.claude/skills/alpha",
+        hash: "a".repeat(64),
+        kind: "linked",
+        hostId: "claude",
+        scope: "project",
+        root: "/home/.claude/skills",
+        brokenLink: true,
+      },
+      {
+        name: "beta",
+        path: "/home/.cursor/skills/beta",
+        hash: null,
+        kind: "linked",
+        root: "/home/.cursor/skills",
+      },
     ],
   });
   assert.equal(annotated[0]?.library.installed, true);
-  assert.equal(annotated[0]?.library.revisionHash, "a".repeat(64));
-  assert.deepEqual(annotated[0]?.library.placements, ["claude:global"]);
+  assert.equal(annotated[0]?.library.match, "name-only");
+  assert.equal(annotated[0]?.library.ambiguous, true);
+  assert.equal(annotated[0]?.library.revisionHash, undefined);
+  assert.deepEqual(annotated[0]?.library.placements, [
+    "library:claude:global",
+    "linked:claude:project:broken",
+  ]);
   assert.equal(annotated[1]?.library.installed, false);
-  assert.equal(annotated[1]?.library.updateAvailable, false);
+  assert.equal(annotated[1]?.library.match, "none");
+  assert.equal(annotated[1]?.library.ambiguous, false);
+  assert.equal(annotated[1]?.library.updateAvailable, null);
+  assert.deepEqual(annotated[1]?.library.placements, [
+    "linked:unhosted:global",
+  ]);
+  assert.equal("library" in results[0]!, false);
+});
+
+test("identity provenance disambiguates same-name results and collisions stay ambiguous", () => {
+  const results: SearchResult[] = [
+    {
+      source: "github",
+      id: "owner/repo/alpha",
+      name: "alpha",
+      owner: "Owner",
+      repo: "Repo",
+      folderPath: "skills/alpha",
+      href: "https://github.com/Owner/Repo",
+    },
+    {
+      source: "github",
+      id: "other/repo/alpha",
+      name: "alpha",
+      owner: "other",
+      repo: "repo",
+      folderPath: "skills/other",
+      href: "https://github.com/other/repo",
+    },
+    {
+      source: "skills-sh",
+      id: "x/gamma",
+      name: "gamma",
+      folderPath: "skills/gamma",
+    },
+  ];
+  const annotated = annotateSearchResults(results, {
+    libraryEntries: [
+      {
+        name: "alpha",
+        hash: "a".repeat(64),
+        path: "/lib/alpha",
+        fileCount: 1,
+        ignoredVolatile: [],
+        warnings: [],
+      },
+      {
+        name: "gamma",
+        hash: "g".repeat(64),
+        path: "/lib/gamma",
+        fileCount: 1,
+        ignoredVolatile: [],
+        warnings: [],
+      },
+    ],
+    libraryProvenance: [
+      {
+        name: "alpha",
+        owner: "owner",
+        repo: "repo",
+        folderPath: "skills/alpha",
+        sourceUrl: "https://github.com/owner/repo",
+      },
+      {
+        name: "gamma",
+        folderPath: "skills/gamma-other",
+      },
+    ],
+  });
+  assert.equal(annotated[0]?.library.match, "identity");
+  assert.equal(annotated[0]?.library.ambiguous, false);
+  assert.equal(annotated[0]?.library.revisionHash, "a".repeat(64));
+  assert.equal(annotated[1]?.library.match, "name-only");
+  assert.equal(annotated[1]?.library.ambiguous, true);
+  assert.equal(annotated[1]?.library.revisionHash, undefined);
+  assert.equal(annotated[2]?.library.match, "name-only");
+  assert.equal(annotated[2]?.library.ambiguous, true);
 });
