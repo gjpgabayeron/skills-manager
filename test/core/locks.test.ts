@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -22,7 +22,7 @@ test("global lock parses v3 entries with github-tree-sha folder hashes", () => {
         sourceUrl: "https://github.com/owner/repo",
         commit: "abc123",
         skillPath: "skills/locked-skill/SKILL.md",
-        skillFolderHash: "tree-sha-1",
+        skillFolderHash: "b".repeat(40),
         installedAt: "2026-01-01T00:00:00.000Z",
         updatedAt: "2026-01-02T00:00:00.000Z",
       },
@@ -36,7 +36,7 @@ test("global lock parses v3 entries with github-tree-sha folder hashes", () => {
   assert.ok(entry !== undefined);
   assert.equal(entry.source, "owner/repo");
   assert.equal(entry.commit, "abc123");
-  assert.equal(entry.folderHash, "tree-sha-1");
+  assert.equal(entry.folderHash, "b".repeat(40));
   assert.equal(entry.folderHashKind, "github-tree-sha");
   assert.equal(
     lock.entries.find((candidate) => candidate.name === "manual-skill"),
@@ -111,7 +111,7 @@ test("lock version must match the parser schema", () => {
     () =>
       parseProjectSkillsLock({
         version: 3,
-        skills: { a: { skillFolderHash: "tree-sha" } },
+        skills: { a: { skillFolderHash: "b".repeat(40) } },
       }),
     /unsupported lock file version 3 \(expected 2\)/,
   );
@@ -201,6 +201,111 @@ test("researched optional fields subagents and eveHash are preserved", () => {
   const entry = lock.entries.find((candidate) => candidate.name === "a");
   assert.deepEqual(entry?.subagents, ["s"]);
   assert.equal(entry?.eveHash, "e");
+});
+
+test("hash fields must match their documented format", () => {
+  assert.throws(
+    () =>
+      parseProjectSkillsLock({
+        version: 2,
+        skills: { a: { computedHash: ` ${"a".repeat(64)}` } },
+      }),
+    /lock entry 'a' has invalid 'computedHash' format/,
+  );
+  assert.throws(
+    () =>
+      parseProjectSkillsLock({
+        version: 2,
+        skills: { a: { computedHash: "too-short" } },
+      }),
+    /invalid 'computedHash' format/,
+  );
+  assert.throws(
+    () =>
+      parseGlobalSkillLock({
+        version: 3,
+        skills: { a: { skillFolderHash: "tree-sha" } },
+      }),
+    /lock entry 'a' has invalid 'skillFolderHash' format/,
+  );
+  assert.throws(
+    () =>
+      parseGlobalSkillLock({
+        version: 3,
+        skills: { a: { skillFolderHash: "g".repeat(40) } },
+      }),
+    /invalid 'skillFolderHash' format/,
+  );
+  const upper = parseProjectSkillsLock({
+    version: 2,
+    skills: { a: { computedHash: "A".repeat(64) } },
+  });
+  assert.equal(upper.entries[0]?.folderHashKind, "computed-hash");
+});
+
+test("every researched optional lock field is projected intact", () => {
+  const fields = {
+    source: "owner/repo",
+    sourceType: "github",
+    sourceUrl: "https://github.com/owner/repo",
+    ref: "main",
+    commit: "abc123",
+    skillPath: "skills/x",
+    skillName: "orig-name",
+    via: "npm",
+    version: "1.2.3",
+    installedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    pluginName: "plug",
+    sourceBaseUrl: "https://example.com/base",
+    wellKnownDigest: "digest",
+    installMode: "copy",
+    subagents: ["s1", "s2"],
+    eveHash: "eve",
+  };
+  const project = parseProjectSkillsLock({
+    version: 2,
+    skills: { x: { ...fields, computedHash: "a".repeat(64) } },
+  });
+  assert.deepEqual(project.entries[0], {
+    name: "x",
+    ...fields,
+    folderHash: "a".repeat(64),
+    folderHashKind: "computed-hash",
+  });
+  const global = parseGlobalSkillLock({
+    version: 3,
+    skills: { x: { ...fields, skillFolderHash: "b".repeat(40) } },
+  });
+  assert.deepEqual(global.entries[0], {
+    name: "x",
+    ...fields,
+    folderHash: "b".repeat(40),
+    folderHashKind: "github-tree-sha",
+  });
+});
+
+test("read parse errors include the file path and non-ENOENT read errors propagate", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "prismctl-lock-errors-"));
+  try {
+    const badShape = join(dir, "skills-lock.json");
+    await writeFile(badShape, JSON.stringify({ version: 2 }));
+    await assert.rejects(readProjectSkillsLock(badShape), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /skills-lock\.json/);
+      assert.match(error.message, /'skills' must be an object/);
+      assert.ok(error.cause !== undefined);
+      return true;
+    });
+    const blocker = join(dir, "not-a-file");
+    await mkdir(blocker, { recursive: true });
+    await assert.rejects(readGlobalSkillLock(blocker), (error: unknown) => {
+      assert.equal((error as NodeJS.ErrnoException).code, "EISDIR");
+      return true;
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("readProjectSkillsLock returns null for missing and rejects invalid JSON", async () => {

@@ -214,7 +214,7 @@ test("cli import reads project lock provenance ahead of the global lock", async 
           "proj-skill": {
             source: "global-source",
             commit: "old",
-            skillFolderHash: "global-tree-sha",
+            skillFolderHash: "c".repeat(40),
           },
         },
       }),

@@ -34,9 +34,37 @@ export interface UpstreamLockEntry {
   sourceBaseUrl?: string;
   wellKnownDigest?: string;
   installMode?: string;
-  /** Researched field with an unverified shape; preserved verbatim. */
+  /**
+   * Researched field whose shape is not yet verified; deliberately preserved
+   * verbatim as `unknown` (any JSON value) and never treated as identity.
+   * Validation is deferred until the researched shape is confirmed (R-002).
+   */
   subagents?: unknown;
   eveHash?: string;
+}
+
+const COMPUTED_HASH = /^[0-9a-f]{64}$/i;
+const TREE_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function assertValidFolderHash(
+  entryName: string,
+  hashField: string,
+  kind: FolderHashKind,
+  value: string,
+): void {
+  const valid =
+    kind === "computed-hash"
+      ? COMPUTED_HASH.test(value)
+      : TREE_HASH.test(value);
+  if (!valid) {
+    const expected =
+      kind === "computed-hash"
+        ? "64 hex characters (SHA-256)"
+        : "40 or 64 hex characters (Git tree SHA)";
+    throw new Error(
+      `lock entry '${entryName}' has invalid '${hashField}' format (expected ${expected})`,
+    );
+  }
 }
 
 export interface ParsedLock {
@@ -99,6 +127,8 @@ function parseEntry(
     const value = optionalString(name, raw, field);
     if (value !== undefined) entry[key] = value;
   }
+  // R-002: shape is unverified in the research; preserve verbatim without
+  // validation and never use it for identity or provenance decisions.
   const subagents = raw["subagents"];
   if (subagents !== undefined) entry.subagents = subagents;
   const folderHash = optionalString(name, raw, hashField);
@@ -107,6 +137,7 @@ function parseEntry(
       `lock entry '${name}' is missing required non-empty '${hashField}'`,
     );
   }
+  assertValidFolderHash(name, hashField, kind, folderHash);
   entry.folderHash = folderHash;
   entry.folderHashKind = kind;
   return entry;
