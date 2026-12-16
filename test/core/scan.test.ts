@@ -48,6 +48,53 @@ test("scan rejects a missing library root", async () => {
   );
 });
 
+test("scan rejects a non-directory library root", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-scan-file-"));
+  try {
+    const file = join(root, "library");
+    await writeFile(file, "not a dir\n");
+    await assert.rejects(scanLibrary(file), /library is not a directory/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("scan skips staging dirs and non-directory children", async () => {
+  const lib = await mkdtemp(join(tmpdir(), "prismctl-scan-skip-"));
+  try {
+    await put(lib, "alpha/SKILL.md", "# Alpha\n");
+    await put(lib, ".alpha.staging-123-456/SKILL.md", "# Staging\n");
+    await writeFile(join(lib, "stray.txt"), "not a skill\n");
+    const entries = await scanLibrary(lib);
+    assert.deepEqual(
+      entries.map((e) => e.name),
+      ["alpha"],
+    );
+  } finally {
+    await rm(lib, { recursive: true, force: true });
+  }
+});
+
+test("scan includes symlinked skill folders with their resolved targetPath", async () => {
+  const lib = await mkdtemp(join(tmpdir(), "prismctl-scan-childlink-"));
+  const external = await mkdtemp(join(tmpdir(), "prismctl-scan-external-"));
+  try {
+    await put(external, "SKILL.md", "# Linked\n");
+    await symlink(
+      external,
+      join(lib, "linked"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const entries = await scanLibrary(lib);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.name, "linked");
+    assert.equal(entries[0]?.targetPath, await realpath(external));
+  } finally {
+    await rm(lib, { recursive: true, force: true });
+    await rm(external, { recursive: true, force: true });
+  }
+});
+
 test("scan exposes the resolved targetPath for symlinked library roots", async () => {
   const realLib = await mkdtemp(join(tmpdir(), "prismctl-scan-real-"));
   const linkParent = await mkdtemp(join(tmpdir(), "prismctl-scan-link-"));

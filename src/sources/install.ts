@@ -18,6 +18,7 @@ import {
   isVolatileDirName,
   isVolatileFileName,
 } from "../core/hash.js";
+import { libraryStagingName } from "../core/scan.js";
 import {
   requiresAcknowledgement,
   scanSkillFolder,
@@ -365,7 +366,7 @@ async function copyLibraryStaged(
   await mkdir(dirname(libraryPath), { recursive: true });
   const stagingDir = join(
     dirname(libraryPath),
-    `.${name}.staging-${String(process.pid)}-${String(Date.now())}`,
+    libraryStagingName(name, process.pid, Date.now()),
   );
   try {
     await copyPristine(sourceDir, stagingDir);
