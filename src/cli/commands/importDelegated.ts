@@ -14,6 +14,7 @@ import { emitFrame, formatSecuritySummary } from "../format.js";
 interface ImportDelegatedOptions {
   name?: string;
   source?: string;
+  acknowledgeRisk?: boolean;
   home?: string;
   library?: string;
   json?: boolean;
@@ -30,6 +31,10 @@ export function importDelegatedCommand(): Command {
     )
     .option("--name <name>", "Skill name (default: folder name)")
     .option("--source <label>", "Provenance label, e.g. npm:@scope/name")
+    .option(
+      "--acknowledge-risk",
+      "Proceed despite high-severity security flags",
+    )
     .option("--home <path>", "Home directory (default ~)")
     .option(
       "--library <path>",
@@ -47,6 +52,7 @@ export function importDelegatedCommand(): Command {
         paths,
         ...(options.name ? { name: options.name } : {}),
         ...(options.source ? { source: options.source } : {}),
+        ...(options.acknowledgeRisk ? { acknowledgeRisk: true } : {}),
       });
       if (json) {
         console.log(JSON.stringify(result, null, 2));

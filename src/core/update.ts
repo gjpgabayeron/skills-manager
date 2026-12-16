@@ -9,7 +9,6 @@ import {
   realpath,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -23,6 +22,7 @@ import {
   readJournalEntries,
   type JournalEntry,
 } from "../state/journal.js";
+import { acquireSkillLock } from "../state/skill-lock.js";
 import {
   ensureDataLayout,
   snapshotDirForHash,
@@ -387,47 +387,6 @@ async function journalUpdateRefusal(
   }
 }
 
-/**
- * Per-skill writer lock (SM-007): an atomically-created lock directory
- * under the data dir. A second concurrent apply for the same skill fails
- * observably instead of interleaving Library/journal writes.
- */
-async function acquireUpdateLock(
-  paths: StatePaths,
-  name: string,
-): Promise<() => Promise<void>> {
-  await mkdir(paths.dataDir, { recursive: true });
-  const lockKey = createHash("sha256").update(name).digest("hex").slice(0, 16);
-  const lockDir = join(paths.dataDir, `.update-${lockKey}.lock`);
-  try {
-    await mkdir(lockDir);
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "EEXIST"
-    ) {
-      throw new Error(
-        `another guarded update for "${name}" is already in progress (lock: ${lockDir}); refusing to run concurrently`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-  await writeFile(
-    join(lockDir, "owner.json"),
-    JSON.stringify({
-      pid: process.pid,
-      name,
-      startedAt: new Date().toISOString(),
-    }),
-  ).catch(() => undefined);
-  return async () => {
-    await rm(lockDir, { recursive: true, force: true });
-  };
-}
-
 const DEST_DIR_MARKER = "__directory__";
 const DEST_UNREADABLE_MARKER = "__unreadable__";
 
@@ -512,7 +471,7 @@ async function reinspectDestinations(
 export async function applyGuardedUpdate(
   input: ApplyGuardedUpdateInput,
 ): Promise<GuardedUpdateCheck> {
-  const releaseLock = await acquireUpdateLock(input.paths, input.name);
+  const releaseLock = await acquireSkillLock(input.paths, input.name);
   try {
     let prepared: PreparedUpdate;
     try {

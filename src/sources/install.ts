@@ -29,6 +29,7 @@ import {
   snapshotDirForHash,
   type StatePaths,
 } from "../state/paths.js";
+import { acquireSkillLock } from "../state/skill-lock.js";
 import type { SkillSourceKind } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -264,6 +265,38 @@ export async function ensureVerifiedSnapshot(
   }
 }
 
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * A skill name is a single Library directory segment (SM-004). Reject
+ * anything that could escape the Library directory or produce a path
+ * that cannot be created portably.
+ */
+export function assertValidSkillName(name: string): void {
+  if (
+    name.length === 0 ||
+    name === "." ||
+    name === ".." ||
+    name.trim() !== name ||
+    name.endsWith(".") ||
+    /[\\/]/.test(name) ||
+    hasControlCharacter(name) ||
+    /^[A-Za-z]:/.test(name) ||
+    name !== basename(name) ||
+    WINDOWS_RESERVED_NAME.test(name)
+  ) {
+    throw new Error(`invalid skill name: ${JSON.stringify(name)}`);
+  }
+}
+
 export interface ImportFetchedSkillInput {
   name: string;
   sourceDir: string;
@@ -281,6 +314,37 @@ export interface ImportedSkill {
 }
 
 /**
+ * Copies the Library folder through a verified staging directory and
+ * renames it into place (SM-001): a crash or copy failure never leaves a
+ * partial Library folder under the final name.
+ */
+async function copyLibraryStaged(
+  sourceDir: string,
+  libraryPath: string,
+  name: string,
+  expectedHash: string,
+): Promise<void> {
+  await mkdir(dirname(libraryPath), { recursive: true });
+  const stagingDir = join(
+    dirname(libraryPath),
+    `.${name}.staging-${String(process.pid)}-${String(Date.now())}`,
+  );
+  try {
+    await copyPristine(sourceDir, stagingDir);
+    const verify = (await hashTree(stagingDir)).hash;
+    if (verify !== expectedHash) {
+      throw new Error(
+        `library copy verification failed for "${name}": expected ${expectedHash}, got ${verify}`,
+      );
+    }
+    await rename(stagingDir, libraryPath);
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
  * Snapshots a fetched/placed skill as a pristine base and imports it into
  * the Library (unplaced). Refuses to overwrite a different-content Library
  * folder of the same name.
@@ -289,46 +353,75 @@ export async function importFetchedSkill(
   input: ImportFetchedSkillInput,
 ): Promise<ImportedSkill> {
   const { name, sourceDir, libraryDir, paths } = input;
-  const hash = (await hashTree(sourceDir)).hash;
-  const libraryPath = join(libraryDir, name);
-  const snapshotDir = snapshotDirForHash(paths, hash);
-
-  let alreadyInstalled = false;
+  assertValidSkillName(name);
+  const releaseLock = await acquireSkillLock(paths, name);
   try {
-    const existingHash = (await hashTree(libraryPath)).hash;
-    if (existingHash === hash) {
-      alreadyInstalled = true;
-    } else {
-      throw new Error(
-        `library already contains "${name}" with different content; refusing to overwrite`,
-      );
-    }
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("refusing to overwrite")
-    ) {
+    const hash = (await hashTree(sourceDir)).hash;
+    const libraryPath = join(libraryDir, name);
+    const snapshotDir = snapshotDirForHash(paths, hash);
+
+    let alreadyInstalled = false;
+    const existing = await lstat(libraryPath).catch((error: unknown) => {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "ENOENT"
+      ) {
+        return null;
+      }
       throw error;
+    });
+    if (existing) {
+      if (!existing.isDirectory()) {
+        throw new Error(
+          `library path for "${name}" exists and is not a directory: ${libraryPath}`,
+        );
+      }
+      const existingHash = (await hashTree(libraryPath)).hash;
+      if (existingHash === hash) {
+        alreadyInstalled = true;
+      } else {
+        throw new Error(
+          `library already contains "${name}" with different content; refusing to overwrite`,
+        );
+      }
     }
-    // Library folder absent: import below.
+
+    await ensureDataLayout(paths);
+    await ensureVerifiedSnapshot(sourceDir, snapshotDir, hash);
+    if (!alreadyInstalled) {
+      const rawOperation = input.journalEntry["type"];
+      const operation =
+        typeof rawOperation === "string" && rawOperation.length > 0
+          ? rawOperation
+          : "install";
+      await appendJournalEntry(paths, {
+        type: `${operation}-started`,
+        name,
+        hash,
+        snapshotDir,
+        libraryPath,
+        ...(input.journalEntry["sourceKind"] !== undefined
+          ? { sourceKind: input.journalEntry["sourceKind"] }
+          : {}),
+      });
+      await copyLibraryStaged(sourceDir, libraryPath, name, hash);
+    }
+
+    await appendJournalEntry(paths, {
+      ...input.journalEntry,
+      name,
+      hash,
+      snapshotDir,
+      libraryPath,
+      alreadyInstalled,
+    });
+
+    return { name, hash, libraryPath, snapshotDir, alreadyInstalled };
+  } finally {
+    await releaseLock();
   }
-
-  await ensureDataLayout(paths);
-  await ensureVerifiedSnapshot(sourceDir, snapshotDir, hash);
-  if (!alreadyInstalled) {
-    await copyPristine(sourceDir, libraryPath);
-  }
-
-  await appendJournalEntry(paths, {
-    ...input.journalEntry,
-    name,
-    hash,
-    snapshotDir,
-    libraryPath,
-    alreadyInstalled,
-  });
-
-  return { name, hash, libraryPath, snapshotDir, alreadyInstalled };
 }
 
 export interface InstallSkillInput {
@@ -352,13 +445,26 @@ export interface InstallSkillResult extends ImportedSkill {
   folderPath?: string;
 }
 
-function flagSummary(security: SecurityScanResult): string {
+export function flagSummary(security: SecurityScanResult): string {
   return security.flags
     .map(
       (flag) =>
         `${flag.kind} (${flag.severity}) at ${flag.file}: ${flag.detail}`,
     )
     .join("; ");
+}
+
+/** Best-effort refusal record (SM-008); never masks the refusal itself. */
+export async function journalInstallRefusal(
+  paths: StatePaths,
+  entry: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await appendJournalEntry(paths, { type: "install-refused", ...entry });
+  } catch {
+    // The thrown refusal is the operator-facing record; journaling is
+    // best-effort reconstruction aid only.
+  }
 }
 
 export async function installSkill(
@@ -377,10 +483,18 @@ export async function installSkill(
       ...(input.commit !== undefined ? { commit: input.commit } : {}),
     });
     const name = input.name ?? basename(fetched.skillDir);
+    assertValidSkillName(name);
 
     // Security gate runs before any Library/snapshot/journal writes.
     const security = await scanSkillFolder(fetched.skillDir);
     if (requiresAcknowledgement(security) && !input.acknowledgeRisk) {
+      await journalInstallRefusal(input.paths, {
+        name,
+        reason: "acknowledgement-required",
+        sourceKind: specish.kind,
+        flags: security.flags,
+        scanComplete: security.complete,
+      });
       throw new Error(
         security.highRisk
           ? `skill "${name}" has high-risk flags requiring acknowledgement (--acknowledge-risk): ${flagSummary(security)}`
@@ -397,6 +511,12 @@ export async function installSkill(
         type: "install",
         sourceKind: specish.kind,
         confidence: "fetch",
+        ...(specish.kind === "local"
+          ? {
+              source: input.spec,
+              localPath: specish.localPath ?? resolve(input.spec),
+            }
+          : {}),
         ...(fetched.sourceUrl !== undefined
           ? { sourceUrl: fetched.sourceUrl }
           : {}),

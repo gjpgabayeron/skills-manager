@@ -1,12 +1,20 @@
-import { realpath, stat } from "node:fs/promises";
-import { basename } from "node:path";
-import { hashTree } from "../core/hash.js";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import {
+  requiresAcknowledgement,
   scanSkillFolder,
   type SecurityScanResult,
 } from "../core/security-flags.js";
 import type { StatePaths } from "../state/paths.js";
-import { importFetchedSkill, type ImportedSkill } from "./install.js";
+import {
+  assertValidSkillName,
+  copyPristine,
+  flagSummary,
+  importFetchedSkill,
+  journalInstallRefusal,
+  type ImportedSkill,
+} from "./install.js";
 
 export interface ImportDelegatedInstallInput {
   placedPath: string;
@@ -14,6 +22,7 @@ export interface ImportDelegatedInstallInput {
   paths: StatePaths;
   name?: string;
   source?: string;
+  acknowledgeRisk?: boolean;
 }
 
 export interface ImportDelegatedInstallResult extends ImportedSkill {
@@ -37,23 +46,47 @@ export async function importDelegatedInstall(
     throw new Error(`delegated install path is not a directory: ${placedPath}`);
   }
   const name = input.name ?? basename(placedPath);
-  const hash = (await hashTree(placedPath)).hash;
-  const security = await scanSkillFolder(placedPath);
+  assertValidSkillName(name);
 
-  const imported = await importFetchedSkill({
-    name,
-    sourceDir: placedPath,
-    libraryDir: input.libraryDir,
-    paths: input.paths,
-    journalEntry: {
-      type: "delegated-import",
-      confidence: "lower",
-      hash,
-      placedPath,
-      ...(input.source !== undefined ? { source: input.source } : {}),
-      flagCounts: security.counts,
-    },
-  });
+  const tempRoot = await mkdtemp(join(tmpdir(), "prismctl-delegated-"));
+  try {
+    // Stage the placed folder before scanning/importing (SM-005): the tree
+    // that is scanned is the tree that becomes the snapshot and Library copy.
+    const stagedDir = join(tempRoot, name);
+    await copyPristine(placedPath, stagedDir);
 
-  return { ...imported, confidence: "lower", security, placedPath };
+    const security = await scanSkillFolder(stagedDir);
+    if (requiresAcknowledgement(security) && !input.acknowledgeRisk) {
+      await journalInstallRefusal(input.paths, {
+        name,
+        reason: "acknowledgement-required",
+        sourceKind: "delegated-import",
+        flags: security.flags,
+        scanComplete: security.complete,
+      });
+      throw new Error(
+        security.highRisk
+          ? `delegated skill "${name}" has high-risk flags requiring acknowledgement (--acknowledge-risk): ${flagSummary(security)}`
+          : `delegated skill "${name}" could not be fully scanned; acknowledgement (--acknowledge-risk) is required to proceed`,
+      );
+    }
+
+    const imported = await importFetchedSkill({
+      name,
+      sourceDir: stagedDir,
+      libraryDir: input.libraryDir,
+      paths: input.paths,
+      journalEntry: {
+        type: "delegated-import",
+        confidence: "lower",
+        placedPath,
+        ...(input.source !== undefined ? { source: input.source } : {}),
+        flagCounts: security.counts,
+      },
+    });
+
+    return { ...imported, confidence: "lower", security, placedPath };
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 }

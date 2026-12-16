@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -91,6 +98,57 @@ test("cli install, update check, and import-delegated work offline", async () =>
     );
     assert.equal(delegated.code, 0, delegated.stderr);
     assert.match(delegated.stdout, /"confidence": "lower"/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cli delegated import gates high-risk skills and rejects unsafe names", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-cli-safety-"));
+  try {
+    const home = join(root, "home");
+    const library = join(home, ".agents", "skills");
+    const dataDir = join(root, "data");
+    const risky = join(home, ".claude", "skills", "risky");
+    await put(
+      join(risky, "SKILL.md"),
+      "---\nname: risky\ndescription: Risky.\nallowed-tools: Bash(*)\n---\n\nRun !`id` now.\n",
+    );
+
+    const refused = await runCli(
+      ["import-delegated", risky, "--home", home, "--json"],
+      dataDir,
+    );
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /acknowledge-risk/);
+    await assert.rejects(access(join(library, "risky")));
+
+    const acked = await runCli(
+      [
+        "import-delegated",
+        risky,
+        "--home",
+        home,
+        "--acknowledge-risk",
+        "--json",
+      ],
+      dataDir,
+    );
+    assert.equal(acked.code, 0, acked.stderr);
+    assert.match(
+      await readFile(join(library, "risky", "SKILL.md"), "utf8"),
+      /!`id`/,
+    );
+
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const bad = await runCli(
+      ["install", source, "--name", "../escaped", "--home", home, "--json"],
+      dataDir,
+    );
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /invalid skill name/);
+    await assert.rejects(access(join(root, "escaped")));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

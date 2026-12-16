@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   access,
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { hashTree } from "../../src/core/hash.js";
@@ -181,6 +183,154 @@ test("delegated import snapshots the placed result at lower confidence", async (
     const entry = journal.find((e) => e["type"] === "delegated-import");
     assert.equal(entry?.["confidence"], "lower");
     assert.equal(entry?.["source"], "npm:@example/gamma");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("delegated import requires acknowledgement for high-risk skills", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-delegated-risky-"));
+  try {
+    const placed = join(root, ".claude", "skills", "risky");
+    await put(
+      join(placed, "SKILL.md"),
+      "---\nname: risky\ndescription: Risky.\nallowed-tools: Bash(*)\n---\n\nRun !`id` now.\n",
+    );
+    const { libraryDir, paths } = fixture(root);
+
+    await assert.rejects(
+      importDelegatedInstall({ placedPath: placed, libraryDir, paths }),
+      /acknowledge-risk/,
+    );
+    assert.equal(await exists(join(libraryDir, "risky")), false);
+    assert.equal(await exists(paths.snapshotsDir), false);
+
+    const acked = await importDelegatedInstall({
+      placedPath: placed,
+      libraryDir,
+      paths,
+      acknowledgeRisk: true,
+    });
+    assert.equal(acked.security.highRisk, true);
+    assert.equal(await exists(join(libraryDir, "risky", "SKILL.md")), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("skill names that escape the Library are rejected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-name-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths, name: "../escaped" }),
+      /invalid skill name/,
+    );
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths, name: "a/b" }),
+      /invalid skill name/,
+    );
+    assert.equal(await exists(join(root, "escaped")), false);
+
+    const placed = join(root, ".claude", "skills", "gamma");
+    await put(join(placed, "SKILL.md"), "# Gamma\n");
+    await assert.rejects(
+      importDelegatedInstall({
+        placedPath: placed,
+        libraryDir,
+        paths,
+        name: "../escaped",
+      }),
+      /invalid skill name/,
+    );
+    assert.equal(await exists(join(root, "escaped")), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("local install journals source provenance and a started intent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-prov-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+
+    await installSkill({ spec: source, libraryDir, paths });
+    const journal = await readJournalEntries(paths);
+    const entry = journal.find((e) => e["type"] === "install");
+    assert.equal(entry?.["source"], source);
+    assert.equal(entry?.["localPath"], resolve(source));
+    const startedIndex = journal.findIndex(
+      (e) => e["type"] === "install-started" && e["name"] === "alpha",
+    );
+    const doneIndex = journal.findIndex(
+      (e) => e["type"] === "install" && e["name"] === "alpha",
+    );
+    assert.ok(startedIndex >= 0);
+    assert.ok(doneIndex > startedIndex);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("existing Library paths refuse without overwrite or staging leftovers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-conflict-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+
+    await mkdir(libraryDir, { recursive: true });
+    await put(join(libraryDir, "alpha"), "a file\n");
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /not a directory/,
+    );
+    assert.equal(await readFile(join(libraryDir, "alpha"), "utf8"), "a file\n");
+
+    await rm(join(libraryDir, "alpha"));
+    await put(join(libraryDir, "alpha", "SKILL.md"), "# Other\n");
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /refusing to overwrite/,
+    );
+    assert.equal(
+      await readFile(join(libraryDir, "alpha", "SKILL.md"), "utf8"),
+      "# Other\n",
+    );
+    const leftovers = (await readdir(libraryDir)).filter((n) =>
+      n.includes(".staging-"),
+    );
+    assert.deepEqual(leftovers, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent install for the same skill is refused by the lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-install-lock-"));
+  try {
+    const source = join(root, "src", "alpha");
+    await put(join(source, "SKILL.md"), "# Alpha\n");
+    const { libraryDir, paths } = fixture(root);
+
+    const lockKey = createHash("sha256")
+      .update("alpha")
+      .digest("hex")
+      .slice(0, 16);
+    const lockDir = join(paths.dataDir, `.update-${lockKey}.lock`);
+    await mkdir(lockDir, { recursive: true });
+    await assert.rejects(
+      installSkill({ spec: source, libraryDir, paths }),
+      /already in progress/,
+    );
+    assert.equal(await exists(join(libraryDir, "alpha")), false);
+    await rm(lockDir, { recursive: true, force: true });
+    await installSkill({ spec: source, libraryDir, paths });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
