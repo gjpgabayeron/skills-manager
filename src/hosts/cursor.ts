@@ -18,8 +18,14 @@ export const cursorAdapter: AgentHostAdapter = {
   ],
   globalRootShared: false,
   projectRootShared: false,
+  globalWriteRootIsLibrary: false,
   budget: {
     verified: false,
+    listing: {
+      defaultFields: ["name", "description"],
+      descriptionsByDefault: true,
+      cappedFields: ["description"],
+    },
     notes:
       "No listing budget published; discovery is description-driven. Report totals informationally.",
   },
@@ -27,5 +33,6 @@ export const cursorAdapter: AgentHostAdapter = {
     "v1 targets the Agents Window/editor surface (`.cursor` roots).",
     "Terminal UI (`.grok`) roots are out of scope pending a surface decision.",
     "`.agents/skills` is a documented shared root and the only cross-surface global root.",
+    "Nested repo-wide `<subdir>/.cursor/skills` and `.agents/skills` roots are intentionally out of scope for v1 observation discovery; only top-level project roots are observed.",
   ],
 };

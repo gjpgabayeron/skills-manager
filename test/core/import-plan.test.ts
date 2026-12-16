@@ -17,7 +17,9 @@ import { scanLibrary } from "../../src/core/scan.js";
 import {
   buildImportPlan,
   scanHostPlacements,
+  type DiscoveredSkill,
 } from "../../src/core/import-plan.js";
+import { findDivergedNames, groupByName } from "../../src/core/identity.js";
 import { hostRootDescriptors } from "../../src/hosts/registry.js";
 
 async function put(path: string, content: string): Promise<void> {
@@ -367,6 +369,71 @@ test("library entries dedupe with linked placements by physical target path", ()
   });
   assert.equal(plan.items[0]?.locations.length, 1);
   assert.equal(plan.items[0]?.locations[0]?.kind, "library");
+});
+
+test("import preview classifies names through the canonical identity grouping", () => {
+  const hashA = "a".repeat(64);
+  const hashB = "b".repeat(64);
+  const placements: DiscoveredSkill[] = [
+    {
+      name: "dup",
+      path: "/host/b/dup",
+      hash: hashB,
+      kind: "folder",
+      root: "/host/b",
+    },
+    {
+      name: "dup",
+      path: "/host/a/dup",
+      hash: hashA,
+      kind: "folder",
+      root: "/host/a",
+    },
+    {
+      name: "same",
+      path: "/host/z/same",
+      hash: hashA,
+      kind: "folder",
+      root: "/host/z",
+    },
+    {
+      name: "same",
+      path: "/host/a/same",
+      hash: hashA,
+      kind: "folder",
+      root: "/host/a",
+    },
+  ];
+  const hashed = placements.filter(
+    (placement): placement is DiscoveredSkill & { hash: string } =>
+      placement.hash !== null,
+  );
+  const identityGroups = groupByName(hashed);
+  const plan = buildImportPlan({ libraryEntries: [], placements });
+  const byName = new Map(plan.items.map((item) => [item.name, item]));
+
+  const dup = byName.get("dup");
+  const dupIdentity = identityGroups.find((group) => group.name === "dup");
+  assert.equal(dupIdentity?.diverged, true);
+  assert.equal(dup?.action, "conflict");
+  assert.deepEqual(
+    dup?.hashes,
+    dupIdentity?.revisions.map((revision) => revision.hash),
+  );
+
+  const same = byName.get("same");
+  const sameIdentity = identityGroups.find((group) => group.name === "same");
+  assert.equal(sameIdentity?.diverged, false);
+  assert.equal(same?.action, "adopt");
+  assert.equal(same?.hashes.length, 1);
+  assert.deepEqual(
+    same?.locations.map((location) => location.path),
+    ["/host/a/same", "/host/z/same"],
+  );
+  assert.deepEqual(
+    findDivergedNames(hashed).map((group) => group.name),
+    ["dup"],
+  );
 });
 
 test("location dedupe keys on physical target, keeping the Library facet", () => {

@@ -73,7 +73,8 @@ test("plan classifies absent, identical, occupied, and missing-revision targets"
           mode: "link",
           revisionHash: "f".repeat(64),
         },
-        // zeta reuses alpha's revision under a new name; Codex global root is shared.
+        // zeta reuses alpha's revision under a new name; Codex global root is
+        // the Library itself (membership, no placement target created).
         {
           name: "zeta",
           host: "codex",
@@ -93,9 +94,9 @@ test("plan classifies absent, identical, occupied, and missing-revision targets"
 
     assert.equal(plan.blocked, true);
     assert.deepEqual(plan.summary, {
-      link: 2,
+      link: 1,
       copy: 1,
-      noop: 1,
+      noop: 2,
       conflict: 2,
       total: 6,
     });
@@ -105,14 +106,20 @@ test("plan classifies absent, identical, occupied, and missing-revision targets"
       byName.get("alpha")?.targetPath,
       join(home, ".claude", "skills", "alpha"),
     );
+    assert.equal(byName.get("alpha")?.libraryMembership, false);
     assert.equal(byName.get("beta")?.action, "copy");
     assert.equal(byName.get("gamma")?.action, "no-op");
     assert.equal(byName.get("delta")?.action, "conflict");
     assert.match(byName.get("delta")?.reason ?? "", /adopt as Fork/);
     assert.equal(byName.get("epsilon")?.action, "conflict");
     assert.match(byName.get("epsilon")?.reason ?? "", /not found/);
-    assert.equal(byName.get("zeta")?.action, "link");
-    assert.equal(byName.get("zeta")?.sharedRoot, true);
+    const zeta = byName.get("zeta");
+    assert.equal(zeta?.action, "no-op");
+    assert.equal(zeta?.sharedRoot, true);
+    assert.equal(zeta?.libraryMembership, true);
+    assert.equal(zeta?.targetPath, join(library, "zeta"));
+    assert.match(zeta?.reason ?? "", /Library membership/);
+    assert.equal(byName.get("zeta")?.existing, "absent");
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -153,6 +160,91 @@ test("project scope resolves targets under the project", async () => {
       plan.items[0]?.targetPath,
       join(projectDir, ".claude", "skills", "alpha"),
     );
+    assert.equal(plan.items[0]?.libraryMembership, false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("project-scope codex placement stays a creatable shared placement", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-plan-codex-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await put(join(library, "alpha", "SKILL.md"), "# alpha\n");
+    const projectDir = join(home, "work", "myapp");
+    await mkdir(projectDir, { recursive: true });
+
+    const entries = await scanLibrary(library);
+    const alpha = entries[0];
+    assert.ok(alpha);
+    const plan = await buildPlacementPlan({
+      manifest: {
+        version: 1,
+        entries: [
+          {
+            name: "alpha",
+            host: "codex",
+            mode: "link",
+            revisionHash: alpha.hash,
+          },
+        ],
+      },
+      libraryEntries: entries,
+      homeDir: home,
+      projectDir,
+      scope: "project",
+      paths: getStatePaths(join(home, "data")),
+    });
+    const item = plan.items[0];
+    assert.equal(item?.action, "link");
+    assert.equal(item?.sharedRoot, true);
+    assert.equal(item?.libraryMembership, false);
+    assert.equal(
+      item?.targetPath,
+      join(projectDir, ".agents", "skills", "alpha"),
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("global codex membership never creates a placement under the Library", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-plan-membership-"));
+  try {
+    const library = join(home, ".agents", "skills");
+    await put(join(library, "alpha", "SKILL.md"), "# alpha\n");
+    const entries = await scanLibrary(library);
+    const alpha = entries[0];
+    assert.ok(alpha);
+    const plan = await buildPlacementPlan({
+      manifest: {
+        version: 1,
+        entries: [
+          {
+            name: "renamed-in-manifest",
+            host: "codex",
+            mode: "copy",
+            revisionHash: alpha.hash,
+          },
+        ],
+      },
+      libraryEntries: entries,
+      homeDir: home,
+      scope: "global",
+      paths: getStatePaths(join(home, "data")),
+    });
+    assert.equal(plan.blocked, false);
+    assert.deepEqual(plan.summary, {
+      link: 0,
+      copy: 0,
+      noop: 1,
+      conflict: 0,
+      total: 1,
+    });
+    const item = plan.items[0];
+    assert.equal(item?.action, "no-op");
+    assert.equal(item?.libraryMembership, true);
+    assert.equal(item?.targetPath, join(library, "renamed-in-manifest"));
   } finally {
     await rm(home, { recursive: true, force: true });
   }

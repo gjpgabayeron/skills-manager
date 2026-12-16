@@ -1,4 +1,8 @@
-/** `prismctl plan` — show the placement plan for a projection (read-only). */
+/**
+ * `prismctl plan` — show the placement plan for a projection. Read-only
+ * unless `--adopt-conflicts` is passed, which adopts occupied Fork targets
+ * and rewrites the manifest.
+ */
 
 import { Command } from "commander";
 
@@ -13,14 +17,15 @@ import {
 
 export function planCommand(): Command {
   const command = new Command("plan").description(
-    "Show the placement plan for a projection (itemized, read-only)",
+    "Show the placement plan for a projection (itemized; read-only unless --adopt-conflicts is passed; exits 0 even when blocked, with blocked: true)",
   );
   return addProjectionOptions(command).action(
     async (raw: ProjectionRawOptions) => {
       const options = toProjectionOptions(raw, "plan");
       const built = await buildPlanForProjection(options);
       if (options.json) {
-        process.stdout.write(`${JSON.stringify(built.plan, null, 2)}\n`);
+        const output = { ...built.plan, notes: built.notes };
+        process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
       } else {
         emitFrame(style.intro("prismctl plan"));
         process.stdout.write(formatPlanHuman(built.plan, built.notes));

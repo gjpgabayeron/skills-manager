@@ -1,4 +1,11 @@
-import type { FetchLike } from "./skills-sh.js";
+import {
+  fetchSearchJson,
+  isRecord,
+  resolveSearchLimit,
+  stringField,
+  validateSearchQuery,
+  type SearchRequestOptions,
+} from "./skills-sh.js";
 import type { SearchResult } from "./types.js";
 
 /**
@@ -7,32 +14,31 @@ import type { SearchResult } from "./types.js";
  * raises rate limits but is never required.
  */
 
-export interface GitHubSearchOptions {
-  fetchFn?: FetchLike;
+export interface GitHubSearchOptions extends SearchRequestOptions {
   token?: string;
-  limit?: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringField(
-  record: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = record[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
+function extractGitHubItems(
+  label: string,
+  data: unknown,
+  status: number,
+): unknown[] {
+  if (isRecord(data) && Array.isArray(data["items"])) {
+    return data["items"] as unknown[];
+  }
+  throw new Error(
+    `${label} search failed: unrecognized response shape (HTTP ${status})`,
+  );
 }
 
 export async function searchGitHub(
   query: string,
   options: GitHubSearchOptions = {},
 ): Promise<SearchResult[]> {
-  const doFetch: FetchLike =
-    options.fetchFn ?? globalThis.fetch.bind(globalThis);
-  const limit = options.limit ?? 20;
-  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}+in:name,description&per_page=${limit}`;
+  const label = "GitHub";
+  validateSearchQuery(label, query);
+  const limit = resolveSearchLimit(label, options.limit);
+  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}+in:name,description&per_page=${String(limit)}`;
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "prismctl",
@@ -42,16 +48,14 @@ export async function searchGitHub(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const response = await doFetch(url, { headers });
-  if (!response.ok) {
-    throw new Error(`GitHub search failed: HTTP ${response.status}`);
-  }
-
-  const data: unknown = await response.json();
-  const items: unknown[] =
-    isRecord(data) && Array.isArray(data["items"])
-      ? (data["items"] as unknown[])
-      : [];
+  const { data, status } = await fetchSearchJson(label, url, headers, {
+    ...(options.fetchFn === undefined ? {} : { fetchFn: options.fetchFn }),
+    ...(options.timeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.timeoutMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+  const items = extractGitHubItems(label, data, status);
 
   const results: SearchResult[] = [];
   for (const item of items) {

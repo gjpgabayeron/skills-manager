@@ -3,114 +3,328 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   getHostAdapter,
+  HOST_ADAPTERS,
+  HOST_IDS,
   hostRootDescriptors,
   resolveHostRoots,
 } from "../../src/hosts/registry.js";
+import type { HostId } from "../../src/hosts/types.js";
 
 const HOME = join("home", "user");
 const PROJECT = join("work", "myapp");
 
-test("registry covers the five hosts with native write roots", () => {
-  const claude = getHostAdapter("claude");
-  assert.equal(claude.globalWriteRoot(HOME), join(HOME, ".claude", "skills"));
-  assert.equal(
-    claude.projectWriteRoot(PROJECT),
-    join(PROJECT, ".claude", "skills"),
-  );
-  assert.equal(claude.globalRootShared, false);
+interface ExpectedAdapter {
+  id: HostId;
+  globalWriteRoot: string;
+  projectWriteRoot: string;
+  globalObservationRoots: string[];
+  projectObservationRoots: string[];
+  globalRootShared: boolean;
+  projectRootShared: boolean;
+  globalWriteRootIsLibrary: boolean;
+}
 
-  const opencode = getHostAdapter("opencode");
-  assert.equal(
-    opencode.globalWriteRoot(HOME),
-    join(HOME, ".config", "opencode", "skills"),
+const EXPECTED: ExpectedAdapter[] = [
+  {
+    id: "claude",
+    globalWriteRoot: join(HOME, ".claude", "skills"),
+    projectWriteRoot: join(PROJECT, ".claude", "skills"),
+    globalObservationRoots: [],
+    projectObservationRoots: [],
+    globalRootShared: false,
+    projectRootShared: false,
+    globalWriteRootIsLibrary: false,
+  },
+  {
+    id: "codex",
+    globalWriteRoot: join(HOME, ".agents", "skills"),
+    projectWriteRoot: join(PROJECT, ".agents", "skills"),
+    globalObservationRoots: [join(HOME, ".codex", "skills")],
+    projectObservationRoots: [join(PROJECT, ".codex", "skills")],
+    globalRootShared: true,
+    projectRootShared: true,
+    globalWriteRootIsLibrary: true,
+  },
+  {
+    id: "opencode",
+    globalWriteRoot: join(HOME, ".config", "opencode", "skills"),
+    projectWriteRoot: join(PROJECT, ".opencode", "skills"),
+    globalObservationRoots: [
+      join(HOME, ".claude", "skills"),
+      join(HOME, ".agents", "skills"),
+    ],
+    projectObservationRoots: [
+      join(PROJECT, ".claude", "skills"),
+      join(PROJECT, ".agents", "skills"),
+    ],
+    globalRootShared: false,
+    projectRootShared: false,
+    globalWriteRootIsLibrary: false,
+  },
+  {
+    id: "cursor",
+    globalWriteRoot: join(HOME, ".cursor", "skills"),
+    projectWriteRoot: join(PROJECT, ".cursor", "skills"),
+    globalObservationRoots: [
+      join(HOME, ".agents", "skills"),
+      join(HOME, ".claude", "skills"),
+      join(HOME, ".codex", "skills"),
+    ],
+    projectObservationRoots: [
+      join(PROJECT, ".agents", "skills"),
+      join(PROJECT, ".claude", "skills"),
+      join(PROJECT, ".codex", "skills"),
+    ],
+    globalRootShared: false,
+    projectRootShared: false,
+    globalWriteRootIsLibrary: false,
+  },
+  {
+    id: "gemini",
+    globalWriteRoot: join(HOME, ".gemini", "skills"),
+    projectWriteRoot: join(PROJECT, ".gemini", "skills"),
+    globalObservationRoots: [join(HOME, ".agents", "skills")],
+    projectObservationRoots: [join(PROJECT, ".agents", "skills")],
+    globalRootShared: false,
+    projectRootShared: false,
+    globalWriteRootIsLibrary: false,
+  },
+];
+
+test("registry covers all five hosts with unique IDs and exported ID list", () => {
+  assert.deepEqual(
+    HOST_IDS,
+    EXPECTED.map((e) => e.id),
   );
-  assert.equal(
-    opencode.projectWriteRoot(PROJECT),
-    join(PROJECT, ".opencode", "skills"),
+  assert.equal(new Set(HOST_IDS).size, HOST_IDS.length);
+  assert.deepEqual(
+    HOST_ADAPTERS.map((adapter) => adapter.id),
+    EXPECTED.map((e) => e.id),
   );
-  assert.ok(
-    opencode
-      .globalObservationRoots(HOME)
-      .includes(join(HOME, ".agents", "skills")),
-  );
+  assert.throws(() => getHostAdapter("nope"), /unknown agent host/);
 });
 
-test("codex primary roots are the shared .agents roots (all-or-nothing)", () => {
-  const codex = getHostAdapter("codex");
-  assert.equal(codex.globalRootShared, true);
-  assert.equal(codex.projectRootShared, true);
-  assert.equal(codex.globalWriteRoot(HOME), join(HOME, ".agents", "skills"));
-  assert.equal(
-    codex.projectWriteRoot(PROJECT),
-    join(PROJECT, ".agents", "skills"),
-  );
-  // Deprecated roots stay observation-only until a runtime probe.
-  assert.ok(
-    codex.globalObservationRoots(HOME).includes(join(HOME, ".codex", "skills")),
-  );
-  assert.ok(
-    codex
-      .projectObservationRoots(PROJECT)
-      .includes(join(PROJECT, ".codex", "skills")),
-  );
+test("every adapter matches documented roots, observation facets, and shared flags", () => {
+  for (const expected of EXPECTED) {
+    const adapter = getHostAdapter(expected.id);
+    assert.equal(
+      adapter.globalWriteRoot(HOME),
+      expected.globalWriteRoot,
+      `${expected.id} global write root`,
+    );
+    assert.equal(
+      adapter.projectWriteRoot(PROJECT),
+      expected.projectWriteRoot,
+      `${expected.id} project write root`,
+    );
+    assert.deepEqual(
+      adapter.globalObservationRoots(HOME),
+      expected.globalObservationRoots,
+      `${expected.id} global observation roots`,
+    );
+    assert.deepEqual(
+      adapter.projectObservationRoots(PROJECT),
+      expected.projectObservationRoots,
+      `${expected.id} project observation roots`,
+    );
+    assert.equal(
+      adapter.globalRootShared,
+      expected.globalRootShared,
+      `${expected.id} globalRootShared`,
+    );
+    assert.equal(
+      adapter.projectRootShared,
+      expected.projectRootShared,
+      `${expected.id} projectRootShared`,
+    );
+    assert.equal(
+      adapter.globalWriteRootIsLibrary,
+      expected.globalWriteRootIsLibrary,
+      `${expected.id} globalWriteRootIsLibrary`,
+    );
+  }
 });
 
-test("gemini writes its native root and only observes the alias", () => {
-  const gemini = getHostAdapter("gemini");
-  assert.equal(gemini.globalWriteRoot(HOME), join(HOME, ".gemini", "skills"));
-  assert.ok(
-    gemini
-      .globalObservationRoots(HOME)
-      .includes(join(HOME, ".agents", "skills")),
-  );
+test("resolveHostRoots covers global-only and project values including membership", () => {
+  for (const expected of EXPECTED) {
+    const adapter = getHostAdapter(expected.id);
+    const globalOnly = resolveHostRoots(adapter, { homeDir: HOME });
+    assert.equal(globalOnly.globalWriteRoot, expected.globalWriteRoot);
+    assert.equal(
+      globalOnly.globalWriteRootIsLibrary,
+      expected.globalWriteRootIsLibrary,
+    );
+    assert.equal(globalOnly.projectWriteRoot, null);
+    assert.deepEqual(
+      globalOnly.globalObservationRoots,
+      expected.globalObservationRoots,
+    );
+    assert.deepEqual(globalOnly.projectObservationRoots, []);
+
+    const withProject = resolveHostRoots(adapter, {
+      homeDir: HOME,
+      projectDir: PROJECT,
+    });
+    assert.equal(withProject.globalWriteRoot, expected.globalWriteRoot);
+    assert.equal(
+      withProject.globalWriteRootIsLibrary,
+      expected.globalWriteRootIsLibrary,
+    );
+    assert.equal(withProject.projectWriteRoot, expected.projectWriteRoot);
+    assert.deepEqual(
+      withProject.globalObservationRoots,
+      expected.globalObservationRoots,
+    );
+    assert.deepEqual(
+      withProject.projectObservationRoots,
+      expected.projectObservationRoots,
+    );
+  }
 });
 
-test("budget constants match T001 research; unverified hosts stay unknown", () => {
+test("hostRootDescriptors emits exact global-only and project descriptor lists", () => {
+  const globalOnly = hostRootDescriptors({ homeDir: HOME });
+  const expectedGlobal = EXPECTED.flatMap((expected) => [
+    {
+      hostId: expected.id,
+      scope: "global",
+      kind: "write",
+      root: expected.globalWriteRoot,
+      libraryMembership: expected.globalWriteRootIsLibrary,
+    },
+    ...expected.globalObservationRoots.map((root) => ({
+      hostId: expected.id,
+      scope: "global",
+      kind: "observation",
+      root,
+      libraryMembership: false,
+    })),
+  ]);
+  assert.deepEqual(globalOnly, expectedGlobal);
+  assert.equal(globalOnly.length, 12);
+
+  const withProject = hostRootDescriptors({
+    homeDir: HOME,
+    projectDir: PROJECT,
+  });
+  const expectedWithProject = EXPECTED.flatMap((expected) => [
+    {
+      hostId: expected.id,
+      scope: "global",
+      kind: "write",
+      root: expected.globalWriteRoot,
+      libraryMembership: expected.globalWriteRootIsLibrary,
+    },
+    ...expected.globalObservationRoots.map((root) => ({
+      hostId: expected.id,
+      scope: "global",
+      kind: "observation",
+      root,
+      libraryMembership: false,
+    })),
+    {
+      hostId: expected.id,
+      scope: "project",
+      kind: "write",
+      root: expected.projectWriteRoot,
+      libraryMembership: false,
+    },
+    ...expected.projectObservationRoots.map((root) => ({
+      hostId: expected.id,
+      scope: "project",
+      kind: "observation",
+      root,
+      libraryMembership: false,
+    })),
+  ]);
+  assert.deepEqual(withProject, expectedWithProject);
+  assert.equal(withProject.length, 24);
+});
+
+test("only codex global write descriptor is marked as Library membership", () => {
+  const descriptors = hostRootDescriptors({
+    homeDir: HOME,
+    projectDir: PROJECT,
+  });
+  const membership = descriptors.filter((d) => d.libraryMembership);
+  assert.deepEqual(membership, [
+    {
+      hostId: "codex",
+      scope: "global",
+      kind: "write",
+      root: join(HOME, ".agents", "skills"),
+      libraryMembership: true,
+    },
+  ]);
+});
+
+test("budget constants and listing models match T001 research", () => {
   const claude = getHostAdapter("claude");
   assert.equal(claude.budget.verified, true);
   assert.equal(claude.budget.fractionOfContext, 0.01);
   assert.equal(claude.budget.perEntryDescriptionCapChars, 1536);
   assert.equal(claude.budget.fallbackChars, 8000);
+  assert.deepEqual(claude.budget.listing.defaultFields, [
+    "name",
+    "description",
+    "whenToUse",
+  ]);
+  assert.equal(claude.budget.listing.descriptionsByDefault, true);
+  assert.deepEqual(claude.budget.listing.cappedFields, [
+    "description",
+    "whenToUse",
+  ]);
 
   const codex = getHostAdapter("codex");
   assert.equal(codex.budget.verified, true);
   assert.equal(codex.budget.fractionOfContext, 0.02);
   assert.equal(codex.budget.fallbackChars, 8000);
+  assert.equal(codex.budget.maxCustomTokens, 10000);
+  assert.equal(codex.budget.perEntryDescriptionCapChars, 1024);
+  assert.deepEqual(codex.budget.listing.defaultFields, ["name", "location"]);
+  assert.deepEqual(codex.budget.listing.withDescriptionsFields, [
+    "name",
+    "location",
+    "description",
+  ]);
+  assert.equal(codex.budget.listing.descriptionsByDefault, false);
+  assert.deepEqual(codex.budget.listing.cappedFields, ["description"]);
+
+  const opencode = getHostAdapter("opencode");
+  assert.deepEqual(opencode.budget.listing.defaultFields, [
+    "skillId",
+    "name",
+    "description",
+  ]);
 
   for (const id of ["opencode", "cursor", "gemini"] as const) {
     const adapter = getHostAdapter(id);
     assert.equal(adapter.budget.verified, false);
     assert.equal(adapter.budget.fractionOfContext, undefined);
+    assert.equal(adapter.budget.fallbackChars, undefined);
+    assert.equal(adapter.budget.perEntryDescriptionCapChars, undefined);
+    assert.equal(adapter.budget.listing.descriptionsByDefault, true);
+    assert.ok(adapter.budget.listing.defaultFields.includes("name"));
+    assert.ok(adapter.budget.listing.defaultFields.includes("description"));
+  }
+
+  for (const adapter of HOST_ADAPTERS) {
+    assert.equal(
+      adapter.budget.verified,
+      adapter.budget.fallbackChars !== undefined,
+      `${adapter.id} budget verified/fallbackChars invariant`,
+    );
   }
 });
 
-test("resolveHostRoots and descriptors include project roots when given", () => {
-  const cursor = getHostAdapter("cursor");
-  const globalOnly = resolveHostRoots(cursor, { homeDir: HOME });
-  assert.equal(globalOnly.projectWriteRoot, null);
-  assert.deepEqual(globalOnly.projectObservationRoots, []);
+test("adapter notes scope out conditional, nested, and env-derived roots", () => {
+  const codexNotes = getHostAdapter("codex").notes.join(" ");
+  assert.match(codexNotes, /CODEX_HOME/);
+  assert.match(codexNotes, /admin/i);
 
-  const withProject = resolveHostRoots(cursor, {
-    homeDir: HOME,
-    projectDir: PROJECT,
-  });
-  assert.equal(
-    withProject.projectWriteRoot,
-    join(PROJECT, ".cursor", "skills"),
-  );
+  const cursorNotes = getHostAdapter("cursor").notes.join(" ");
+  assert.match(cursorNotes, /Nested/i);
 
-  const descriptors = hostRootDescriptors({
-    homeDir: HOME,
-    projectDir: PROJECT,
-  });
-  assert.ok(
-    descriptors.some(
-      (d) =>
-        d.hostId === "codex" &&
-        d.scope === "project" &&
-        d.kind === "write" &&
-        d.root === join(PROJECT, ".agents", "skills"),
-    ),
-  );
-  assert.throws(() => getHostAdapter("nope"), /unknown agent host/);
+  const opencodeNotes = getHostAdapter("opencode").notes.join(" ");
+  assert.match(opencodeNotes, /\.opencode\/skill\//);
 });

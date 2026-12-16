@@ -14,15 +14,18 @@ import {
 
 export function applyCommand(): Command {
   const command = new Command("apply").description(
-    "Execute an approved plan, recording a receipt",
+    "Execute an approved plan, recording a receipt (exits 1 with no changes when blocked)",
   );
   return addProjectionOptions(command).action(
     async (raw: ProjectionRawOptions) => {
       const options = toProjectionOptions(raw, "apply");
-      const built = await buildPlanForProjection(options);
+      const built = await buildPlanForProjection(options, {
+        requireUnblockedAdoption: true,
+      });
       if (built.plan.blocked) {
         if (options.json) {
-          process.stdout.write(`${JSON.stringify(built.plan, null, 2)}\n`);
+          const output = { ...built.plan, notes: built.notes };
+          process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
         } else {
           emitFrame(style.intro("prismctl apply"));
           process.stdout.write(formatPlanHuman(built.plan, built.notes));
@@ -36,7 +39,8 @@ export function applyCommand(): Command {
       }
       const receipt = await applyPlacementPlan(built.plan, built.paths);
       if (options.json) {
-        process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+        const output = { ...receipt, notes: built.notes };
+        process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
       } else {
         emitFrame(style.intro("prismctl apply"));
         process.stdout.write(formatPlanHuman(built.plan, built.notes));

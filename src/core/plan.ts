@@ -46,6 +46,11 @@ export interface PlacementPlanItem {
   manual?: boolean;
   /** True when the host root is shared across hosts (all-or-nothing). */
   sharedRoot: boolean;
+  /**
+   * True when the host root aliases the Library itself: the assignment is
+   * Library membership, never a creatable placement target.
+   */
+  libraryMembership: boolean;
 }
 
 export interface PlacementPlanSummary {
@@ -171,6 +176,8 @@ export async function buildPlacementPlan(
       input.scope === "global"
         ? adapter.globalRootShared
         : adapter.projectRootShared;
+    const libraryMembership =
+      input.scope === "global" && adapter.globalWriteRootIsLibrary;
     const targetPath = join(root, entry.name);
     const sourcePath = await resolveSourcePath(
       entry,
@@ -192,6 +199,7 @@ export async function buildPlacementPlan(
       root,
       revisionHash: entry.revisionHash,
       sharedRoot,
+      libraryMembership,
       ...(entry.forkOf !== undefined ? { forkOf: entry.forkOf } : {}),
       ...(entry.manual !== undefined ? { manual: entry.manual } : {}),
     };
@@ -204,6 +212,16 @@ export async function buildPlacementPlan(
         reason:
           `revision ${entry.revisionHash.slice(0, 12)}… not found in ` +
           `the Library${input.libraryDir !== undefined ? ` (${input.libraryDir})` : ""} or the snapshot store`,
+      });
+      continue;
+    }
+    if (libraryMembership && existing.kind === "absent") {
+      items.push({
+        ...base,
+        action: "no-op",
+        existing: "absent",
+        reason:
+          "global root aliases the Library; assignment is Library membership only (no placement target created)",
       });
       continue;
     }

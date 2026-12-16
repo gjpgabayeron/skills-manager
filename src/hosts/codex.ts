@@ -25,16 +25,26 @@ export const codexAdapter: AgentHostAdapter = {
   ],
   globalRootShared: true,
   projectRootShared: true,
+  globalWriteRootIsLibrary: true,
   budget: {
     verified: true,
     fractionOfContext: 0.02,
     fallbackChars: 8000,
+    perEntryDescriptionCapChars: 1024,
     maxCustomTokens: 10000,
+    listing: {
+      defaultFields: ["name", "location"],
+      withDescriptionsFields: ["name", "location", "description"],
+      descriptionsByDefault: false,
+      cappedFields: ["description"],
+    },
     notes:
-      "2% of context for names+locations; from 0.176.0 descriptions are omitted from the initial list by default.",
+      "2% of context for names+locations; from 0.176.0 descriptions are omitted from the initial list by default and can be restored via features.omit_skill_descriptions=false. Catalog descriptions truncate at 1,024 chars.",
   },
   notes: [
+    "`~/.agents/skills` is the Library itself: global Codex projection is Library membership, not a creatable placement.",
     "`.agents/skills` is shared with Cursor/Gemini/OpenCode readers; cannot be toggled Codex-only through it.",
     "Project `.codex/skills` is the only candidate Codex-only root; pending runtime probe before any write use.",
+    "Conditional `$CODEX_HOME/skills` (non-default Codex home), POSIX admin `/etc/codex/skills`, and bundled SYSTEM roots are intentionally out of scope for v1 observation discovery; only the default `~/.codex/skills` and `<project>/.codex/skills` are observed.",
   ],
 };

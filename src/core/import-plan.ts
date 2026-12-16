@@ -2,6 +2,7 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostId, HostRootDescriptor } from "../hosts/types.js";
 import { hashTree } from "./hash.js";
+import { compareStrings, groupByHash, groupEntriesByName } from "./identity.js";
 import type { UpstreamLockEntry } from "./locks.js";
 import type { SkillInventoryEntry } from "./scan.js";
 
@@ -241,19 +242,10 @@ function provenanceFor(
  */
 export function buildImportPlan(input: ImportPlanInput): ImportPlan {
   const managed = input.managedHashes ?? new Set<string>();
-  const byName = new Map<string, DiscoveredSkill[]>();
-
-  const add = (skill: DiscoveredSkill): void => {
-    const existing = byName.get(skill.name);
-    if (existing === undefined) {
-      byName.set(skill.name, [skill]);
-    } else {
-      existing.push(skill);
-    }
-  };
+  const locations: DiscoveredSkill[] = [];
 
   for (const entry of input.libraryEntries) {
-    add({
+    locations.push({
       name: entry.name,
       path: entry.path,
       hash: entry.hash,
@@ -265,16 +257,16 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     });
   }
   for (const placement of input.placements ?? []) {
-    add(placement);
+    locations.push(placement);
   }
 
   const items: ImportPlanItem[] = [];
-  for (const [name, locations] of byName) {
+  for (const { name, entries } of groupEntriesByName(locations)) {
     // Dedupe identical physical paths (Library folder also seen as a
     // host placement, including through a link resolving to it): keep the
     // Library facet, it carries no host noise.
     const deduped = new Map<string, DiscoveredSkill>();
-    for (const location of locations) {
+    for (const location of entries) {
       const key = location.targetPath ?? location.path;
       const existing = deduped.get(key);
       if (
@@ -285,15 +277,14 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
       }
     }
     const uniqueLocations = [...deduped.values()].sort((a, b) =>
-      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+      compareStrings(a.path, b.path),
     );
-    const hashes = [
-      ...new Set(
-        uniqueLocations
-          .map((location) => location.hash)
-          .filter((hash): hash is string => hash !== null),
-      ),
-    ].sort();
+    const hashedLocations = uniqueLocations.filter(
+      (location): location is DiscoveredSkill & { hash: string } =>
+        location.hash !== null,
+    );
+    const revisions = groupByHash(hashedLocations);
+    const hashes = revisions.map((revision) => revision.hash);
     const hasBroken = uniqueLocations.some(
       (location) => location.brokenLink === true,
     );
@@ -303,10 +294,10 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
 
     let action: ImportActionKind;
     let reason: string;
-    if (hashes.length > 1 || hasBroken || hasNullHash) {
+    if (revisions.length > 1 || hasBroken || hasNullHash) {
       action = "conflict";
       const reasons: string[] = [];
-      if (hashes.length > 1) {
+      if (revisions.length > 1) {
         reasons.push(
           "same name, diverged content — distinct revisions, never merged",
         );
@@ -347,7 +338,6 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     });
   }
 
-  items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return {
     items,
     summary: {

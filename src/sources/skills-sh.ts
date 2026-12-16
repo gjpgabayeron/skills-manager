@@ -17,21 +17,35 @@ export interface FetchResponseLike {
   json(): Promise<unknown>;
 }
 
-export type FetchLike = (
-  url: string,
-  init?: { headers?: Record<string, string> },
-) => Promise<FetchResponseLike>;
-
-export interface SkillsShSearchOptions {
-  fetchFn?: FetchLike;
-  limit?: number;
+export interface FetchInitLike {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export type FetchLike = (
+  url: string,
+  init?: FetchInitLike,
+) => Promise<FetchResponseLike>;
+
+export const DEFAULT_SEARCH_TIMEOUT_MS = 15_000;
+
+/** Shared request options for both search clients. */
+export interface SearchRequestOptions {
+  fetchFn?: FetchLike;
+  limit?: number;
+  /** Per-request timeout in milliseconds (default 15s). */
+  timeoutMs?: number;
+  /** Caller cancellation signal; aborts both fetch and body decoding. */
+  signal?: AbortSignal;
+}
+
+export type SkillsShSearchOptions = SearchRequestOptions;
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function stringField(
+export function stringField(
   record: Record<string, unknown>,
   key: string,
 ): string | undefined {
@@ -39,27 +53,164 @@ function stringField(
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** Validate a search query at the client boundary (SM-004). */
+export function validateSearchQuery(label: string, query: string): string {
+  if (query.trim().length === 0) {
+    throw new Error(`${label} search failed: query must not be empty`);
+  }
+  return query;
+}
+
+/** Validate a search result limit at the client boundary (SM-004). */
+export function resolveSearchLimit(
+  label: string,
+  limit: number | undefined,
+): number {
+  const resolved = limit ?? 20;
+  if (!Number.isInteger(resolved) || resolved <= 0) {
+    throw new Error(`${label} search failed: limit must be a positive integer`);
+  }
+  return resolved;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : String(error);
+}
+
+/**
+ * Shared JSON fetch pipeline for search clients: bounded timeout via
+ * AbortSignal (SM-003), caller cancellation, source-labelled transport/HTTP
+ * failures, and source-labelled body decode errors preserving the cause
+ * (SM-006).
+ */
+export async function fetchSearchJson(
+  label: string,
+  url: string,
+  headers: Record<string, string>,
+  options: {
+    fetchFn?: FetchLike;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ data: unknown; status: number }> {
+  const doFetch: FetchLike =
+    options.fetchFn ?? globalThis.fetch.bind(globalThis);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(
+      `${label} search failed: timeoutMs must be a positive number`,
+    );
+  }
+  const external = options.signal;
+  if (external?.aborted === true) {
+    throw new Error(`${label} search failed: request aborted`, {
+      cause: external.reason,
+    });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onExternalAbort = (): void => {
+    controller.abort(external?.reason);
+  };
+  external?.addEventListener("abort", onExternalAbort, { once: true });
+  let abortReject: ((reason?: unknown) => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abortReject = reject;
+  });
+  const onAbort = (): void => {
+    abortReject?.(controller.signal.reason);
+  };
+  controller.signal.addEventListener("abort", onAbort, { once: true });
+
+  const failure = (error: unknown, context: string): Error => {
+    if (timedOut) {
+      return new Error(
+        `${label} search failed: timed out after ${String(timeoutMs)}ms`,
+        { cause: error },
+      );
+    }
+    if (external?.aborted === true) {
+      return new Error(`${label} search failed: request aborted`, {
+        cause: error,
+      });
+    }
+    return new Error(
+      `${label} search failed: ${context}: ${errorMessage(error)}`,
+      { cause: error },
+    );
+  };
+
+  try {
+    let response: FetchResponseLike;
+    try {
+      const fetchPromise = doFetch(url, {
+        headers,
+        signal: controller.signal,
+      });
+      response = await Promise.race([fetchPromise, aborted]);
+    } catch (error) {
+      throw failure(error, "network request failed");
+    }
+    if (!response.ok) {
+      throw new Error(`${label} search failed: HTTP ${response.status}`);
+    }
+    let data: unknown;
+    try {
+      const jsonPromise = response.json();
+      data = await Promise.race([jsonPromise, aborted]);
+    } catch (error) {
+      throw failure(error, `invalid JSON body (HTTP ${response.status})`);
+    }
+    return { data, status: response.status };
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener("abort", onExternalAbort);
+    controller.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function extractSkillsShItems(
+  label: string,
+  data: unknown,
+  status: number,
+): unknown[] {
+  if (Array.isArray(data)) return data;
+  if (isRecord(data) && Array.isArray(data["skills"])) {
+    return data["skills"] as unknown[];
+  }
+  throw new Error(
+    `${label} search failed: unrecognized response shape (HTTP ${status})`,
+  );
+}
+
 export async function searchSkillsSh(
   query: string,
   options: SkillsShSearchOptions = {},
 ): Promise<SearchResult[]> {
-  const doFetch: FetchLike =
-    options.fetchFn ?? globalThis.fetch.bind(globalThis);
-  const limit = options.limit ?? 20;
-  const url = `https://skills.sh/api/search?q=${encodeURIComponent(query)}&limit=${limit}`;
-  const response = await doFetch(url, {
-    headers: { "User-Agent": "prismctl", Accept: "application/json" },
-  });
-  if (!response.ok) {
-    throw new Error(`skills.sh search failed: HTTP ${response.status}`);
-  }
-
-  const data: unknown = await response.json();
-  const items: unknown[] = Array.isArray(data)
-    ? data
-    : isRecord(data) && Array.isArray(data["skills"])
-      ? (data["skills"] as unknown[])
-      : [];
+  const label = "skills.sh";
+  validateSearchQuery(label, query);
+  const limit = resolveSearchLimit(label, options.limit);
+  const url = `https://skills.sh/api/search?q=${encodeURIComponent(query)}&limit=${String(limit)}`;
+  const { data, status } = await fetchSearchJson(
+    label,
+    url,
+    { "User-Agent": "prismctl", Accept: "application/json" },
+    {
+      ...(options.fetchFn === undefined ? {} : { fetchFn: options.fetchFn }),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: options.timeoutMs }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    },
+  );
+  const items = extractSkillsShItems(label, data, status);
 
   const results: SearchResult[] = [];
   for (const item of items) {

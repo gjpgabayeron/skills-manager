@@ -6,23 +6,28 @@ import { scanHostPlacements } from "../../core/import-plan.js";
 import { scanLibrary } from "../../core/scan.js";
 import { hostRootDescriptors } from "../../hosts/registry.js";
 import { searchGitHub } from "../../sources/github.js";
-import { searchSkillsSh } from "../../sources/skills-sh.js";
+import {
+  searchSkillsSh,
+  type FetchLike,
+  type SearchRequestOptions,
+} from "../../sources/skills-sh.js";
 import {
   annotateSearchResults,
+  type AnnotatedSearchResult,
   type LibraryProvenance,
   type SearchResult,
 } from "../../sources/types.js";
-import { readJournalEntries } from "../../state/journal.js";
+import { readJournalEntries, type JournalEntry } from "../../state/journal.js";
 import {
   defaultHomeDir,
   getPaths,
   resolveLibraryDir,
   style,
 } from "../context.js";
-import { emitFrame } from "../format.js";
 import { withSpinner } from "../style.js";
 
-function journalLibraryProvenance(
+/** Provenance extraction from install/update journal records (SM-001, R-002). */
+export function journalLibraryProvenance(
   entries: readonly Record<string, unknown>[],
 ): LibraryProvenance[] {
   const records: LibraryProvenance[] = [];
@@ -46,6 +51,8 @@ function journalLibraryProvenance(
       "folderPath",
       "owner",
       "repo",
+      "hash",
+      "libraryPath",
     ] as const) {
       const value = entry[field];
       if (typeof value === "string") record[field] = value;
@@ -53,6 +60,18 @@ function journalLibraryProvenance(
     records.push(record);
   }
   return records;
+}
+
+export interface SearchSourceError {
+  source: "skills-sh" | "github";
+  message: string;
+}
+
+export interface SearchDependencies {
+  fetchFn?: FetchLike;
+  readJournal?: () => Promise<JournalEntry[]>;
+  stdout?: (line: string) => void;
+  stderr?: (text: string) => void;
 }
 
 interface SearchOptions {
@@ -63,7 +82,18 @@ interface SearchOptions {
   json?: boolean;
 }
 
-export function searchCommand(): Command {
+export function searchCommand(deps: SearchDependencies = {}): Command {
+  const writeOut =
+    deps.stdout ??
+    ((line: string): void => {
+      console.log(line);
+    });
+  const writeErr =
+    deps.stderr ??
+    ((text: string): void => {
+      process.stderr.write(text);
+    });
+
   return new Command("search")
     .description("Search skills.sh and GitHub (annotated with Library state)")
     .argument("<query>", "Search terms")
@@ -91,52 +121,75 @@ export function searchCommand(): Command {
       const json = options.json ?? false;
       const home = options.home ?? defaultHomeDir();
       const libraryDir = resolveLibraryDir(home, options.library);
-      const runSearch = async () => {
+      const runSearch = async (): Promise<{
+        annotated: AnnotatedSearchResult[];
+        errors: SearchSourceError[];
+      }> => {
         const libraryEntries = await scanLibrary(libraryDir);
         const placements = await scanHostPlacements(
           hostRootDescriptors({ homeDir: home }),
         );
         const results: SearchResult[] = [];
-        const errors: string[] = [];
+        const errors: SearchSourceError[] = [];
         let attempted = 0;
-        const limitOpt = limit === undefined ? {} : { limit };
-        if (source === "all" || source === "skills-sh") {
+        const clientOptions: SearchRequestOptions = {
+          ...(limit === undefined ? {} : { limit }),
+          ...(deps.fetchFn === undefined ? {} : { fetchFn: deps.fetchFn }),
+        };
+        const runSource = async (
+          kind: "skills-sh" | "github",
+          label: string,
+          search: () => Promise<SearchResult[]>,
+        ): Promise<void> => {
           attempted += 1;
           try {
-            results.push(...(await searchSkillsSh(query, limitOpt)));
+            results.push(...(await search()));
           } catch (error) {
             const message =
               error instanceof Error ? error.message : "unknown error";
-            errors.push(message);
-            process.stderr.write(
-              `prismctl: skills.sh search failed: ${message}\n`,
+            errors.push({ source: kind, message });
+            const detail = message.replace(
+              /^(?:skills\.sh|GitHub) search failed:\s*/i,
+              "",
             );
+            writeErr(`prismctl: ${label} search failed: ${detail}\n`);
           }
+        };
+        if (source === "all" || source === "skills-sh") {
+          await runSource("skills-sh", "skills.sh", () =>
+            searchSkillsSh(query, clientOptions),
+          );
         }
         if (source === "all" || source === "github") {
-          attempted += 1;
-          try {
-            results.push(...(await searchGitHub(query, limitOpt)));
-          } catch (error) {
-            const message =
-              error instanceof Error ? error.message : "unknown error";
-            errors.push(message);
-            process.stderr.write(
-              `prismctl: github search failed: ${message}\n`,
-            );
-          }
+          await runSource("github", "github", () =>
+            searchGitHub(query, clientOptions),
+          );
         }
         if (attempted > 0 && results.length === 0 && errors.length > 0) {
-          throw new Error(errors[0]);
+          throw new Error(errors[0]?.message ?? "search failed");
         }
-        const libraryProvenance = journalLibraryProvenance(
-          await readJournalEntries(getPaths()),
-        );
-        return annotateSearchResults(results, {
-          libraryEntries,
-          placements,
-          libraryProvenance,
-        });
+        let libraryProvenance: LibraryProvenance[] = [];
+        try {
+          const entries =
+            deps.readJournal !== undefined
+              ? await deps.readJournal()
+              : await readJournalEntries(getPaths());
+          libraryProvenance = journalLibraryProvenance(entries);
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          writeErr(
+            `prismctl: warning: journal provenance unavailable: ${message}\n`,
+          );
+        }
+        return {
+          annotated: annotateSearchResults(results, {
+            libraryEntries,
+            placements,
+            libraryProvenance,
+          }),
+          errors,
+        };
       };
       const searchMessage =
         source === "all"
@@ -144,14 +197,20 @@ export function searchCommand(): Command {
           : source === "skills-sh"
             ? "Searching skills.sh"
             : "Searching GitHub";
-      const annotated = json
+      const outcome = json
         ? await runSearch()
         : await withSpinner(style, searchMessage, runSearch);
       if (json) {
-        console.log(JSON.stringify(annotated, null, 2));
+        writeOut(
+          JSON.stringify(
+            { results: outcome.annotated, errors: outcome.errors },
+            null,
+            2,
+          ),
+        );
       } else {
-        emitFrame(style.intro("prismctl search"));
-        for (const item of annotated) {
+        for (const line of style.intro("prismctl search")) writeOut(line);
+        for (const item of outcome.annotated) {
           const placements =
             item.library.placements.length > 0
               ? ` placements:${item.library.placements.join(",")}`
@@ -166,11 +225,15 @@ export function searchCommand(): Command {
               ? style.yellow(state)
               : style.green(state)
             : style.dim(state);
-          console.log(
+          writeOut(
             `${item.source}\t${item.name}\t${styled}\t${item.description ?? ""}`,
           );
         }
-        emitFrame(style.outro(`${annotated.length} result(s)`));
+        for (const line of style.outro(
+          `${String(outcome.annotated.length)} result(s)`,
+        )) {
+          writeOut(line);
+        }
       }
     });
 }

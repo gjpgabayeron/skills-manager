@@ -14,13 +14,19 @@ export const geminiAdapter: AgentHostAdapter = {
   ],
   globalRootShared: false,
   projectRootShared: false,
+  globalWriteRootIsLibrary: false,
   budget: {
     verified: false,
+    listing: {
+      defaultFields: ["name", "description"],
+      descriptionsByDefault: true,
+      cappedFields: ["description"],
+    },
     notes:
       "No listing budget documented; name+description of all enabled skills are injected at session start.",
   },
   notes: [
     "`.agents/skills` alias beats `.gemini/skills` within the same tier (observation-only here).",
-    "Whether workspace skills walk ancestors to a repo root is unverified.",
+    "Whether workspace skills walk ancestors to a repo root is unverified; v1 observes the project root only.",
   ],
 };
