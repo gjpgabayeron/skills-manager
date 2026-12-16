@@ -16,3 +16,4 @@ implementation exists yet.
 - [Prism v1 implementation plan](docs/specs/skills-manager-v1-plan.md) —
   sequenced tasks and phase gates (status: active)
 - [ADR-0001: Adopt `.agents/skills` as the Library](docs/adr/0001-adopt-agents-skills-as-library.md)
+- [ADR-0002: Qualify every release by class and objective gates](docs/adr/0002-release-cycle-qualification.md)
