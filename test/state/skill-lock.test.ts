@@ -618,6 +618,35 @@ test("a replaced lock directory cannot be overwritten or deleted by a stalled wr
   }
 });
 
+test("an in-place foreign owner record is never removed by a stalled writer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-skilllock-owner-race-"));
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const successorOwner = JSON.stringify({
+      pid: process.pid,
+      name: "alpha",
+      startedAt: "2026-12-17T00:00:00.000Z",
+      token: "successor-in-place",
+    });
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeOwnerWrite: async (dir) => {
+          await writeFile(join(dir, "owner.json"), successorOwner);
+        },
+      }),
+      /replaced before owner publication/,
+    );
+    assert.equal(await exists(lockDir), true);
+    assert.equal(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+      successorOwner,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a replaced reclaim marker directory cannot be overwritten or deleted by a stalled reclaimer", async () => {
   const root = await mkdtemp(
     join(tmpdir(), "prismctl-skilllock-marker-replaced-"),
