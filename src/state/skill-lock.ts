@@ -186,6 +186,11 @@ async function writeOwnerRecord(
   );
 }
 
+async function hasForeignOwner(dir: string, token: string): Promise<boolean> {
+  const owner = await readOwnerRecord(dir);
+  return owner !== null && owner.token !== token;
+}
+
 /**
  * A lock is stale when its owner record names a dead pid, or when no valid
  * owner record exists and the lock directory is older than the ownerless
@@ -299,9 +304,16 @@ async function tryCreateReclaimMarker(
     }
     await writeOwnerRecord(reclaimDir, name, startedAt, token);
   } catch (error) {
-    if (await directoryStillMatches(reclaimDir, identity)) {
+    const foreignOwner = await hasForeignOwner(reclaimDir, token);
+    if (!foreignOwner && (await directoryStillMatches(reclaimDir, identity))) {
       await rm(reclaimDir, { recursive: true, force: true }).catch(
         () => undefined,
+      );
+    }
+    if (isEexist(error) && foreignOwner) {
+      throw new Error(
+        `reclaim marker directory was replaced before owner publication: ${reclaimDir}`,
+        { cause: error },
       );
     }
     throw error;
@@ -568,12 +580,21 @@ export async function acquireSkillLock(
   } catch (error) {
     // Fail loudly rather than leaving an ownerless lock behind (SM-001), but
     // never remove a lock directory that was replaced by a successor (R-002).
-    if (await directoryStillMatches(lockDir, lockIdentity)) {
+    // A successor's owner record is authoritative even when the filesystem
+    // reuses the directory inode after rm+mkdir (Linux).
+    const foreignOwner = await hasForeignOwner(lockDir, token);
+    if (!foreignOwner && (await directoryStillMatches(lockDir, lockIdentity))) {
       await rm(lockDir, { recursive: true, force: true }).catch(
         () => undefined,
       );
     }
     await cleanupStaleReclaimMarker(reclaimDir, token, hooks);
+    if (isEexist(error) && foreignOwner) {
+      throw new Error(
+        `lock directory was replaced before owner publication: ${lockDir}`,
+        { cause: error },
+      );
+    }
     throw error;
   }
   await cleanupStaleReclaimMarker(reclaimDir, token, hooks);
