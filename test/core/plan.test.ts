@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -283,6 +283,49 @@ test("global codex membership follows the configured library directory", async (
       assert.match(item?.reason ?? "", testCase.reason, testCase.label);
       assert.equal(item?.existing, "absent", testCase.label);
     }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("symlinked library alias still classifies global codex membership", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-plan-alias-"));
+  try {
+    const defaultLibrary = join(home, ".agents", "skills");
+    const alias = join(home, "library-alias");
+    await put(join(defaultLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    await symlink(
+      defaultLibrary,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const entries = await scanLibrary(alias);
+    const alpha = entries[0];
+    assert.ok(alpha);
+    const plan = await buildPlacementPlan({
+      manifest: {
+        version: 1,
+        entries: [
+          {
+            name: "renamed-in-manifest",
+            host: "codex",
+            mode: "link",
+            revisionHash: alpha.hash,
+          },
+        ],
+      },
+      libraryEntries: entries,
+      libraryDir: alias,
+      homeDir: home,
+      scope: "global",
+      paths: getStatePaths(join(home, "data")),
+    });
+    assert.equal(plan.blocked, false);
+    const item = plan.items[0];
+    assert.equal(item?.libraryMembership, true);
+    assert.equal(item?.action, "no-op");
+    assert.equal(item?.targetPath, join(defaultLibrary, "renamed-in-manifest"));
+    assert.match(item?.reason ?? "", /Library membership/);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { claudeAdapter } from "./claude.js";
 import { codexAdapter } from "./codex.js";
@@ -51,7 +52,14 @@ export interface ResolveHostRootsDirs {
 
 function comparableRoot(path: string): string {
   const resolved = resolve(path);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  let physical = resolved;
+  try {
+    physical = realpathSync.native(resolved);
+  } catch {
+    // Non-existent paths fall back to lexical resolution; existing aliases
+    // (symlinks, junctions, short names) resolve to the same physical path.
+  }
+  return process.platform === "win32" ? physical.toLowerCase() : physical;
 }
 
 function rootsAlias(left: string, right: string): boolean {

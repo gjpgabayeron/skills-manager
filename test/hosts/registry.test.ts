@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -305,6 +307,41 @@ test("configured libraryDir overrides default membership classification", () => 
       libraryMembership: true,
     },
   ]);
+});
+
+test("configured libraryDir membership follows filesystem aliases", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-registry-alias-"));
+  try {
+    const codexRoot = join(home, ".agents", "skills");
+    const alias = join(home, "library-alias");
+    await mkdir(codexRoot, { recursive: true });
+    await symlink(
+      codexRoot,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const codex = getHostAdapter("codex");
+    assert.equal(
+      resolveHostRoots(codex, { homeDir: home, libraryDir: alias })
+        .globalWriteRootIsLibrary,
+      true,
+    );
+    const memberships = hostRootDescriptors({
+      homeDir: home,
+      libraryDir: alias,
+    }).filter((descriptor) => descriptor.libraryMembership);
+    assert.deepEqual(memberships, [
+      {
+        hostId: "codex",
+        scope: "global",
+        kind: "write",
+        root: codexRoot,
+        libraryMembership: true,
+      },
+    ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("budget constants and listing models match T001 research", () => {
