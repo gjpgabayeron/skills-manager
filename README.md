@@ -33,7 +33,8 @@ change would be unsafe.
   bundled scripts, network URLs, and external instruction references; risky or
   incompletely scanned content requires explicit acknowledgement.
 
-Prism is pre-stable (0.1.0 line). See [Status and known limitations](#status-and-known-limitations).
+Prism 0.1.0 is a pre-stable private/local source release. See
+[Status and known limitations](#status-and-known-limitations).
 
 ## Requirements
 
@@ -44,7 +45,8 @@ Prism is pre-stable (0.1.0 line). See [Status and known limitations](#status-and
 
 ## Install and run from a checkout
 
-The package is currently private/pre-stable; build it from source:
+Version 0.1.0 is distributed as a private/local source release (not an npm
+package); build it from source:
 
 ```sh
 npm install
@@ -310,6 +312,7 @@ npm run build
 - Implementation plan: [Prism v1 implementation plan](docs/specs/skills-manager-v1-plan.md)
 - Decision records: [ADR-0001](docs/adr/0001-adopt-agents-skills-as-library.md),
   [ADR-0002](docs/adr/0002-release-cycle-qualification.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Domain language: [GLOSSARY.md](GLOSSARY.md)
 - User personas and edge cases: [docs/personas.md](docs/personas.md)
 - Host research: [docs/research/host-adapters.md](docs/research/host-adapters.md)
@@ -336,3 +339,11 @@ qualification policy. Known limitations in this pre-stable line include:
 - Full elimination of filesystem TOCTOU races is not possible with plain Node
   path APIs; hashing/update paths apply mitigations and document the accepted
   residual windows.
+- Install provenance for some remote sources does not yet record canonical
+  owner/repo identity; search matching uses source URL/href/folder heuristics
+  and reports ambiguous matches instead of asserting identity.
+- Rare crash windows can leave parked/stale lock or staging artifacts that may
+  require manual cleanup; lock refusals name the lock path to help recovery.
+- Projection manifest rewrites detect stale content before the atomic rename
+  but do not take a separate manifest lock; concurrent external edits remain
+  best-effort.

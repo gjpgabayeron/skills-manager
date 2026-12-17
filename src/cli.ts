@@ -12,7 +12,7 @@ import { registerCommands } from "./cli/commands/index.js";
 import { style } from "./cli/context.js";
 import { renderBanner } from "./cli/style.js";
 
-const VERSION = "0.0.1";
+const VERSION = "0.1.0";
 
 const program = new Command();
 program
