@@ -1,11 +1,23 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { appendJournalEntry } from "./journal.js";
 import type { StatePaths } from "./paths.js";
 
 /**
  * Whether a process with this pid currently exists (conservative on errors).
+ * PID liveness is the portable check available here: if the OS later reuses a
+ * dead owner's pid for an unrelated process, the lock or marker is treated as
+ * active until that process exits (R-003). Refusal errors name the lock path,
+ * owner pid, and startedAt so an operator can verify and remove it manually.
  * The optional probe is a test seam for the permission-denied branch.
  */
 export function isProcessAlive(
@@ -66,10 +78,12 @@ interface OwnerRecord {
  */
 export interface SkillLockHooks {
   beforeOwnerWrite?: (lockDir: string) => Promise<void> | void;
+  beforeMarkerOwnerWrite?: (reclaimDir: string) => Promise<void> | void;
   beforeReclaimRecheck?: (
     lockDir: string,
     reclaimDir: string,
   ) => Promise<void> | void;
+  beforeStaleMarkerTakeover?: (reclaimDir: string) => Promise<void> | void;
 }
 
 /**
@@ -115,6 +129,39 @@ async function pathAgeMs(path: string): Promise<number | null> {
   return Date.now() - info.mtimeMs;
 }
 
+interface DirectoryIdentity {
+  dev: bigint;
+  ino: bigint;
+}
+
+async function directoryIdentity(
+  dir: string,
+): Promise<DirectoryIdentity | null> {
+  try {
+    const info = await stat(dir, { bigint: true });
+    return { dev: info.dev, ino: info.ino };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies the directory at the path is still the exact directory this
+ * attempt created, so a stalled writer cannot publish into (or remove) a
+ * successor's replacement directory (R-002).
+ */
+async function directoryStillMatches(
+  dir: string,
+  identity: DirectoryIdentity,
+): Promise<boolean> {
+  const current = await directoryIdentity(dir);
+  return (
+    current !== null &&
+    current.dev === identity.dev &&
+    current.ino === identity.ino
+  );
+}
+
 function createToken(timestamp: string): string {
   return `${String(process.pid)}-${timestamp}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -133,6 +180,9 @@ async function writeOwnerRecord(
       startedAt,
       token,
     }),
+    // Exclusive create: even if a successor replaced the directory between
+    // the identity check and this write, never overwrite its owner record.
+    { flag: "wx" },
   );
 }
 
@@ -164,38 +214,67 @@ async function markerOwnerMatches(
 }
 
 /**
- * Moves a directory to a unique sibling path and removes it. Renaming first
- * makes removal of a stale lock/marker a single atomic operation on the
- * claimed path so a delayed cleanup cannot delete a fresh replacement at the
- * original path. Returns false when the source vanished.
+ * Renames a directory to a unique sibling path. The rename is a single atomic
+ * operation on the source path so a delayed cleanup cannot touch a fresh
+ * replacement created at the original path. Returns null when the source
+ * vanished before the rename.
+ */
+async function parkPath(
+  dir: string,
+  token: string,
+  label: string,
+): Promise<string | null> {
+  const suffix = createHash("sha256").update(token).digest("hex").slice(0, 16);
+  const parked = `${dir}.${label}-${suffix}`;
+  try {
+    await rename(dir, parked);
+    return parked;
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Removes a parked quarantine path best-effort. Any failure leaves debris for
+ * later acquisition hygiene (R-004) rather than failing the primary action.
+ */
+async function removeParkedPath(parked: string): Promise<void> {
+  try {
+    await rm(parked, { recursive: true, force: true });
+  } catch {
+    // Best-effort quarantine cleanup (R-004).
+  }
+}
+
+/**
+ * Moves a directory aside atomically and removes it. Returns false when the
+ * source vanished before the rename.
  */
 async function moveAsideAndRemove(
   dir: string,
   token: string,
   label: string,
 ): Promise<boolean> {
-  const suffix = createHash("sha256").update(token).digest("hex").slice(0, 16);
-  const parked = `${dir}.${label}-${suffix}`;
-  try {
-    await rename(dir, parked);
-  } catch (error) {
-    if (isEnoent(error)) return false;
-    throw error;
-  }
-  await rm(parked, { recursive: true, force: true });
+  const parked = await parkPath(dir, token, label);
+  if (parked === null) return false;
+  await removeParkedPath(parked);
   return true;
 }
 
 /**
  * Creates the reclaim marker and writes the reclaimer's owner identity into
  * it (R-002). Returns false on contention (EEXIST); rolls the marker back if
- * the owner write fails so an ownerless marker is never left behind.
+ * the owner write fails so an ownerless marker is never left behind. The
+ * directory identity is re-checked before publication so a stalled reclaimer
+ * cannot overwrite or remove a successor's marker directory.
  */
 async function tryCreateReclaimMarker(
   reclaimDir: string,
   name: string,
   startedAt: string,
   token: string,
+  hooks: SkillLockHooks = {},
 ): Promise<boolean> {
   try {
     await mkdir(reclaimDir);
@@ -203,12 +282,28 @@ async function tryCreateReclaimMarker(
     if (isEexist(error)) return false;
     throw error;
   }
+  const identity = await directoryIdentity(reclaimDir);
+  if (identity === null) {
+    throw new Error(
+      `reclaim marker directory disappeared before owner publication: ${reclaimDir}`,
+    );
+  }
   try {
+    if (hooks.beforeMarkerOwnerWrite !== undefined) {
+      await hooks.beforeMarkerOwnerWrite(reclaimDir);
+    }
+    if (!(await directoryStillMatches(reclaimDir, identity))) {
+      throw new Error(
+        `reclaim marker directory was replaced before owner publication: ${reclaimDir}`,
+      );
+    }
     await writeOwnerRecord(reclaimDir, name, startedAt, token);
   } catch (error) {
-    await rm(reclaimDir, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    if (await directoryStillMatches(reclaimDir, identity)) {
+      await rm(reclaimDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
     throw error;
   }
   return true;
@@ -227,19 +322,89 @@ async function removeMarkerIfOwned(
   }
 }
 
+type StaleMarkerTakeover = "taken" | "missing" | "fresh";
+
+/**
+ * Safely takes over a reclaim marker that was observed stale. The marker is
+ * renamed aside first and the parked instance is inspected before deletion:
+ * if a competing reclaimer created a fresh replacement between our probe and
+ * the rename, the parked fresh marker is restored and takeover fails closed
+ * (R-001). The deterministic hook runs after the staleness probe and before
+ * the rename so tests can exercise that interleave.
+ */
+async function takeOverStaleReclaimMarker(
+  reclaimDir: string,
+  token: string,
+  hooks: SkillLockHooks = {},
+): Promise<StaleMarkerTakeover> {
+  if (hooks.beforeStaleMarkerTakeover !== undefined) {
+    await hooks.beforeStaleMarkerTakeover(reclaimDir);
+  }
+  const parked = await parkPath(reclaimDir, token, "stale");
+  if (parked === null) return "missing";
+  if (!(await reclaimMarkerIsStale(parked))) {
+    try {
+      await rename(parked, reclaimDir);
+    } catch {
+      // A newer marker already occupies the path; leave the parked fresh
+      // marker untouched and fail closed without deleting it.
+    }
+    return "fresh";
+  }
+  await removeParkedPath(parked);
+  return "taken";
+}
+
 /**
  * Removes a stale orphan reclaim marker left behind by a crashed reclaimer
- * (R-002). Live markers and fresh ownerless markers are left untouched.
+ * (R-002). Live markers and fresh ownerless markers are left untouched, and
+ * identity-safe takeover preserves a fresh replacement marker (R-001).
  */
 async function cleanupStaleReclaimMarker(
   reclaimDir: string,
   token: string,
+  hooks: SkillLockHooks = {},
 ): Promise<void> {
   try {
     if (!(await reclaimMarkerIsStale(reclaimDir))) return;
-    await moveAsideAndRemove(reclaimDir, token, "stale");
+    await takeOverStaleReclaimMarker(reclaimDir, token, hooks);
   } catch {
     // Best-effort hygiene; the lock itself is already acquired or rolled back.
+  }
+}
+
+async function parkedArtifactIsStale(parked: string): Promise<boolean> {
+  const owner = await readOwnerRecord(parked);
+  if (owner !== null) return !isProcessAlive(owner.pid);
+  const age = await pathAgeMs(parked);
+  return age !== null && age > RECLAIM_MARKER_GRACE_MS;
+}
+
+/**
+ * Best-effort hygiene for parked quarantine paths left by a crash between
+ * rename and removal or a failed removal (R-004). Only this skill's parked
+ * paths are considered, and only stale instances (dead owner or expired
+ * ownerless age) are removed so a concurrently restored fresh marker is kept.
+ */
+async function cleanupStaleParkedArtifacts(
+  dataDir: string,
+  lockKey: string,
+): Promise<void> {
+  const entries = await readdir(dataDir, { withFileTypes: true }).catch(
+    () => null,
+  );
+  if (entries === null) return;
+  const lockBase = `.update-${lockKey}.lock`;
+  const prefixes = [`${lockBase}.stale-`, `${lockBase}.reclaim.stale-`];
+  for (const entry of entries) {
+    if (!prefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
+    const parked = join(dataDir, entry.name);
+    try {
+      if (!(await parkedArtifactIsStale(parked))) continue;
+      await removeParkedPath(parked);
+    } catch {
+      // Best-effort hygiene; a concurrent owner may have moved it.
+    }
   }
 }
 
@@ -273,8 +438,12 @@ async function refusalError(
     owner === null
       ? ""
       : ` (owner pid ${String(owner.pid)}${owner.startedAt !== undefined ? `, started ${owner.startedAt}` : ""})`;
+  const reuseHint =
+    owner === null
+      ? ""
+      : "; if that owner pid was reused by another process, inspect and remove the lock directory";
   return new Error(
-    `another guarded operation for "${name}" is already in progress (lock: ${lockDir}${ownerDetail}); refusing to run concurrently`,
+    `another guarded operation for "${name}" is already in progress (lock: ${lockDir}${ownerDetail}); refusing to run concurrently${reuseHint}`,
     { cause },
   );
 }
@@ -292,7 +461,14 @@ async function refusalError(
  * The marker carries its own owner record (pid/token), its token is verified
  * before disturbing the lock or removing the marker, and stale reclamation
  * moves the lock aside atomically. A stalled live reclaimer is therefore not
- * taken over after the marker grace period (R-001). The historical `.update-`
+ * taken over after the marker grace period, and stale-marker takeover inspects
+ * the parked marker before deleting it so a fresh replacement is restored and
+ * never removed (R-001). Lock and marker directories re-verify their directory
+ * identity before publishing `owner.json` so a paused writer cannot overwrite
+ * or remove a successor's replacement directory (R-002). Parked quarantine
+ * debris is swept best-effort on later acquisitions (R-004). PID-reuse is
+ * conservatively treated as active; refusal errors name the lock path, owner
+ * pid, and startedAt for manual recovery (R-003). The historical `.update-`
  * directory prefix is retained for compatibility with existing lock
  * directories and tests even though install and update share this namespace
  * (SM-002).
@@ -306,6 +482,7 @@ export async function acquireSkillLock(
   const lockKey = createHash("sha256").update(name).digest("hex").slice(0, 16);
   const lockDir = join(paths.dataDir, `.update-${lockKey}.lock`);
   const reclaimDir = `${lockDir}.reclaim`;
+  await cleanupStaleParkedArtifacts(paths.dataDir, lockKey);
 
   let reclaimed = false;
   for (;;) {
@@ -326,15 +503,23 @@ export async function acquireSkillLock(
         name,
         markerStartedAt,
         markerToken,
+        hooks,
       );
       if (!haveMarker && (await reclaimMarkerIsStale(reclaimDir))) {
-        await moveAsideAndRemove(reclaimDir, markerToken, "stale");
-        haveMarker = await tryCreateReclaimMarker(
+        const takeover = await takeOverStaleReclaimMarker(
           reclaimDir,
-          name,
-          markerStartedAt,
           markerToken,
+          hooks,
         );
+        if (takeover !== "fresh") {
+          haveMarker = await tryCreateReclaimMarker(
+            reclaimDir,
+            name,
+            markerStartedAt,
+            markerToken,
+            hooks,
+          );
+        }
       }
       if (!haveMarker) {
         throw await refusalError(paths, name, lockDir, error, owner);
@@ -361,20 +546,37 @@ export async function acquireSkillLock(
     }
   }
 
+  const lockIdentity = await directoryIdentity(lockDir);
+  if (lockIdentity === null) {
+    throw new Error(
+      `lock directory disappeared before owner publication: ${lockDir}`,
+    );
+  }
+
   const startedAt = new Date().toISOString();
   const token = createToken(startedAt);
   try {
     if (hooks.beforeOwnerWrite !== undefined) {
       await hooks.beforeOwnerWrite(lockDir);
     }
+    if (!(await directoryStillMatches(lockDir, lockIdentity))) {
+      throw new Error(
+        `lock directory was replaced before owner publication: ${lockDir}`,
+      );
+    }
     await writeOwnerRecord(lockDir, name, startedAt, token);
   } catch (error) {
-    // Fail loudly rather than leaving an ownerless lock behind (SM-001).
-    await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-    await cleanupStaleReclaimMarker(reclaimDir, token);
+    // Fail loudly rather than leaving an ownerless lock behind (SM-001), but
+    // never remove a lock directory that was replaced by a successor (R-002).
+    if (await directoryStillMatches(lockDir, lockIdentity)) {
+      await rm(lockDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
+    await cleanupStaleReclaimMarker(reclaimDir, token, hooks);
     throw error;
   }
-  await cleanupStaleReclaimMarker(reclaimDir, token);
+  await cleanupStaleReclaimMarker(reclaimDir, token, hooks);
 
   return async () => {
     try {

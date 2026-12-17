@@ -258,6 +258,55 @@ test("only codex global write descriptor is marked as Library membership", () =>
   ]);
 });
 
+test("configured libraryDir overrides default membership classification", () => {
+  const codex = getHostAdapter("codex");
+  const defaultLibrary = join(HOME, ".agents", "skills");
+  const customLibrary = join(HOME, "custom-library");
+
+  assert.equal(
+    resolveHostRoots(codex, { homeDir: HOME, libraryDir: defaultLibrary })
+      .globalWriteRootIsLibrary,
+    true,
+  );
+  assert.equal(
+    resolveHostRoots(codex, {
+      homeDir: HOME,
+      libraryDir: join(HOME, ".agents", "skills", "."),
+    }).globalWriteRootIsLibrary,
+    true,
+  );
+  assert.equal(
+    resolveHostRoots(codex, { homeDir: HOME, libraryDir: customLibrary })
+      .globalWriteRootIsLibrary,
+    false,
+  );
+
+  const customDescriptors = hostRootDescriptors({
+    homeDir: HOME,
+    projectDir: PROJECT,
+    libraryDir: customLibrary,
+  });
+  assert.deepEqual(
+    customDescriptors.filter((descriptor) => descriptor.libraryMembership),
+    [],
+  );
+
+  const claudeLibrary = join(HOME, ".claude", "skills");
+  const claudeMembership = hostRootDescriptors({
+    homeDir: HOME,
+    libraryDir: claudeLibrary,
+  }).filter((descriptor) => descriptor.libraryMembership);
+  assert.deepEqual(claudeMembership, [
+    {
+      hostId: "claude",
+      scope: "global",
+      kind: "write",
+      root: claudeLibrary,
+      libraryMembership: true,
+    },
+  ]);
+});
+
 test("budget constants and listing models match T001 research", () => {
   const claude = getHostAdapter("claude");
   assert.equal(claude.budget.verified, true);

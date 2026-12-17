@@ -81,6 +81,28 @@ async function readManifest(projectDir: string): Promise<ManifestShape> {
   ) as ManifestShape;
 }
 
+async function writeDataManifest(
+  dataDir: string,
+  entries: unknown[],
+): Promise<void> {
+  await mkdir(dataDir, { recursive: true });
+  const text = `${JSON.stringify({ version: 1, entries }, null, 2)}\n`;
+  await writeFile(join(dataDir, "manifest.json"), text);
+}
+
+interface ReceiptShape {
+  status: string;
+  entries: Array<{
+    name: string;
+    host: string;
+    action: string;
+    targetPath: string;
+    created: boolean;
+    before: { kind: string };
+    after: { kind: string };
+  }>;
+}
+
 async function readJournal(
   dataDir: string,
 ): Promise<Record<string, unknown>[]> {
@@ -582,6 +604,90 @@ test("cli apply --adopt-conflicts adopts and applies when all conflicts are adop
     assert.equal(adoptEntries[0]?.["name"], "delta");
     const receipts = await readdir(join(fx.dataDir, "receipts"));
     assert.equal(receipts.length, 1);
+  } finally {
+    await rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("cli apply global codex membership no-op records created false and leaves Library untouched", async () => {
+  const fx = await makeFixture();
+  try {
+    await writeDataManifest(fx.dataDir, [
+      {
+        name: "renamed-in-manifest",
+        host: "codex",
+        mode: "link",
+        revisionHash: fx.alphaHash,
+      },
+    ]);
+    const target = join(fx.home, ".agents", "skills", "renamed-in-manifest");
+    const libraryDir = join(fx.home, ".agents", "skills");
+    const beforeLibrary = (await readdir(libraryDir)).sort();
+
+    const applied = await runCli(
+      ["apply", "--home", fx.home, "--global", "--json"],
+      fx.dataDir,
+    );
+    assert.equal(applied.code, 0, applied.stderr);
+    const receipt = JSON.parse(applied.stdout) as ReceiptShape;
+    assert.equal(receipt.status, "complete");
+    assert.equal(receipt.entries.length, 1);
+    const entry = receipt.entries[0];
+    assert.ok(entry);
+    assert.equal(entry.name, "renamed-in-manifest");
+    assert.equal(entry.host, "codex");
+    assert.equal(entry.action, "no-op");
+    assert.equal(entry.created, false);
+    assert.equal(entry.targetPath, target);
+    assert.equal(entry.before.kind, "absent");
+    assert.equal(entry.after.kind, "absent");
+    await assert.rejects(access(target));
+    assert.deepEqual((await readdir(libraryDir)).sort(), beforeLibrary);
+    assert.equal((await readdir(join(fx.dataDir, "receipts"))).length, 1);
+  } finally {
+    await rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("cli plan and apply global codex honor a non-default --library path", async () => {
+  const fx = await makeFixture();
+  try {
+    const customLibrary = join(fx.root, "custom-library");
+    await put(join(customLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    const target = join(fx.home, ".agents", "skills", "renamed-in-manifest");
+    await writeDataManifest(fx.dataDir, [
+      {
+        name: "renamed-in-manifest",
+        host: "codex",
+        mode: "link",
+        revisionHash: fx.alphaHash,
+      },
+    ]);
+    const args = ["--home", fx.home, "--global", "--library", customLibrary];
+
+    const planned = await runCli(["plan", ...args, "--json"], fx.dataDir);
+    assert.equal(planned.code, 0, planned.stderr);
+    const plan = JSON.parse(planned.stdout) as PlanJson;
+    assert.equal(plan.blocked, false);
+    assert.equal(plan.items.length, 1);
+    const plannedItem = plan.items[0];
+    assert.equal(plannedItem?.action, "link");
+    assert.equal(plannedItem?.libraryMembership, false);
+    assert.equal(plannedItem?.targetPath, target);
+    await assert.rejects(access(target));
+
+    const applied = await runCli(["apply", ...args, "--json"], fx.dataDir);
+    assert.equal(applied.code, 0, applied.stderr);
+    const receipt = JSON.parse(applied.stdout) as ReceiptShape;
+    assert.equal(receipt.status, "complete");
+    assert.equal(receipt.entries.length, 1);
+    const entry = receipt.entries[0];
+    assert.ok(entry);
+    assert.equal(entry.action, "link");
+    assert.equal(entry.created, true);
+    assert.equal(entry.targetPath, target);
+    await access(join(target, "SKILL.md"));
+    assert.equal((await hashTree(target)).hash, fx.alphaHash);
   } finally {
     await rm(fx.root, { recursive: true, force: true });
   }

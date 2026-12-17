@@ -1,6 +1,6 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { getHostAdapter } from "../hosts/registry.js";
+import { getHostAdapter, resolveHostRoots } from "../hosts/registry.js";
 import type { HostId, HostRootScope } from "../hosts/types.js";
 import type { StatePaths } from "../state/paths.js";
 import { snapshotDirForHash } from "../state/paths.js";
@@ -47,8 +47,8 @@ export interface PlacementPlanItem {
   /** True when the host root is shared across hosts (all-or-nothing). */
   sharedRoot: boolean;
   /**
-   * True when the host root aliases the Library itself: the assignment is
-   * Library membership, never a creatable placement target.
+   * True when the host root aliases the configured Library itself: the
+   * assignment is Library membership, never a creatable placement target.
    */
   libraryMembership: boolean;
 }
@@ -73,7 +73,10 @@ export interface PlacementPlan {
 export interface BuildPlacementPlanInput {
   manifest: PrismManifest;
   libraryEntries: SkillInventoryEntry[];
-  /** Library directory searched for revisions (named in conflict reasons). */
+  /**
+   * Library directory searched for revisions and resolved against global host
+   * write roots for membership classification (also named in conflict reasons).
+   */
   libraryDir?: string;
   homeDir: string;
   projectDir?: string;
@@ -168,16 +171,28 @@ export async function buildPlacementPlan(
   const items: PlacementPlanItem[] = [];
   for (const entry of input.manifest.entries) {
     const adapter = getHostAdapter(entry.host);
+    const resolved = resolveHostRoots(adapter, {
+      homeDir: input.homeDir,
+      ...(input.projectDir !== undefined
+        ? { projectDir: input.projectDir }
+        : {}),
+      ...(input.libraryDir !== undefined
+        ? { libraryDir: input.libraryDir }
+        : {}),
+    });
     const root =
       input.scope === "global"
-        ? adapter.globalWriteRoot(input.homeDir)
-        : adapter.projectWriteRoot(input.projectDir ?? "");
+        ? resolved.globalWriteRoot
+        : resolved.projectWriteRoot;
+    if (root === null) {
+      throw new Error("project-scope plan requires a projectDir");
+    }
     const sharedRoot =
       input.scope === "global"
         ? adapter.globalRootShared
         : adapter.projectRootShared;
     const libraryMembership =
-      input.scope === "global" && adapter.globalWriteRootIsLibrary;
+      input.scope === "global" && resolved.globalWriteRootIsLibrary;
     const targetPath = join(root, entry.name);
     const sourcePath = await resolveSourcePath(
       entry,

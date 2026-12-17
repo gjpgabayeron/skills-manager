@@ -208,6 +208,146 @@ test("project-scope codex placement stays a creatable shared placement", async (
   }
 });
 
+test("global codex membership follows the configured library directory", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-plan-membership-lib-"));
+  try {
+    const defaultLibrary = join(home, ".agents", "skills");
+    const customLibrary = join(home, "custom-library");
+    await put(join(defaultLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    await put(join(customLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    const targetPath = join(home, ".agents", "skills", "renamed-in-manifest");
+
+    const cases: Array<{
+      label: string;
+      libraryDir?: string;
+      membership: boolean;
+      action: "no-op" | "link";
+      reason: RegExp;
+    }> = [
+      {
+        label: "unset libraryDir default hint",
+        membership: true,
+        action: "no-op",
+        reason: /Library membership/,
+      },
+      {
+        label: "explicit default library",
+        libraryDir: defaultLibrary,
+        membership: true,
+        action: "no-op",
+        reason: /Library membership/,
+      },
+      {
+        label: "non-default library",
+        libraryDir: customLibrary,
+        membership: false,
+        action: "link",
+        reason: /target absent/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const libraryDir = testCase.libraryDir ?? defaultLibrary;
+      const entries = await scanLibrary(libraryDir);
+      const alpha = entries[0];
+      assert.ok(alpha);
+      const plan = await buildPlacementPlan({
+        manifest: {
+          version: 1,
+          entries: [
+            {
+              name: "renamed-in-manifest",
+              host: "codex",
+              mode: "link",
+              revisionHash: alpha.hash,
+            },
+          ],
+        },
+        libraryEntries: entries,
+        ...(testCase.libraryDir !== undefined
+          ? { libraryDir: testCase.libraryDir }
+          : {}),
+        homeDir: home,
+        scope: "global",
+        paths: getStatePaths(join(home, "data")),
+      });
+      assert.equal(plan.blocked, false, testCase.label);
+      const item = plan.items[0];
+      assert.equal(
+        item?.libraryMembership,
+        testCase.membership,
+        testCase.label,
+      );
+      assert.equal(item?.action, testCase.action, testCase.label);
+      assert.equal(item?.targetPath, targetPath, testCase.label);
+      assert.match(item?.reason ?? "", testCase.reason, testCase.label);
+      assert.equal(item?.existing, "absent", testCase.label);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("non-default library preserves identical and conflict handling at codex root", async () => {
+  const home = await mkdtemp(join(tmpdir(), "prismctl-plan-codex-conflict-"));
+  try {
+    const defaultLibrary = join(home, ".agents", "skills");
+    const customLibrary = join(home, "custom-library");
+    await put(join(defaultLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    await put(join(customLibrary, "alpha", "SKILL.md"), "# alpha\n");
+    const entries = await scanLibrary(customLibrary);
+    const alpha = entries[0];
+    assert.ok(alpha);
+    await put(
+      join(defaultLibrary, "renamed-identical", "SKILL.md"),
+      "# alpha\n",
+    );
+    await put(
+      join(defaultLibrary, "renamed-conflict", "SKILL.md"),
+      "# other\n",
+    );
+
+    const plan = await buildPlacementPlan({
+      manifest: {
+        version: 1,
+        entries: [
+          {
+            name: "renamed-identical",
+            host: "codex",
+            mode: "link",
+            revisionHash: alpha.hash,
+          },
+          {
+            name: "renamed-conflict",
+            host: "codex",
+            mode: "link",
+            revisionHash: alpha.hash,
+          },
+        ],
+      },
+      libraryEntries: entries,
+      libraryDir: customLibrary,
+      homeDir: home,
+      scope: "global",
+      paths: getStatePaths(join(home, "data")),
+    });
+    assert.equal(plan.blocked, true);
+    const byName = new Map(plan.items.map((item) => [item.name, item]));
+    const identical = byName.get("renamed-identical");
+    assert.equal(identical?.action, "no-op");
+    assert.equal(identical?.libraryMembership, false);
+    assert.equal(identical?.existing, "dir");
+    assert.match(identical?.reason ?? "", /identical revision/);
+    const conflict = byName.get("renamed-conflict");
+    assert.equal(conflict?.action, "conflict");
+    assert.equal(conflict?.libraryMembership, false);
+    assert.equal(conflict?.existing, "dir");
+    assert.match(conflict?.reason ?? "", /different content/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("global codex membership never creates a placement under the Library", async () => {
   const home = await mkdtemp(join(tmpdir(), "prismctl-plan-membership-"));
   try {

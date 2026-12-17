@@ -65,9 +65,11 @@ export interface AgentHostAdapter {
   /** True when the project write root is a shared root (all-or-nothing). */
   projectRootShared: boolean;
   /**
-   * True when the global write root aliases the Library itself (Codex
-   * `~/.agents/skills`), so a global assignment is Library membership and
-   * never a creatable placement target.
+   * Default hint that the global write root aliases the default Library
+   * itself (Codex `~/.agents/skills`), so a global assignment is Library
+   * membership and never a creatable placement target. When a configured
+   * `libraryDir` is supplied, membership is resolved by comparing the root
+   * against that directory instead of relying on this flag.
    */
   globalWriteRootIsLibrary: boolean;
   budget: HostBudget;
@@ -83,8 +85,10 @@ export interface HostRootDescriptor {
   kind: HostRootKind;
   root: string;
   /**
-   * True only for write facets that alias the Library directory; placements
-   * under such a root are Library membership and must not be created.
+   * True only for write facets that alias the configured Library directory
+   * (resolved against `libraryDir` when supplied; otherwise the adapter's
+   * default hint); placements under such a root are Library membership and
+   * must not be created.
    */
   libraryMembership: boolean;
 }

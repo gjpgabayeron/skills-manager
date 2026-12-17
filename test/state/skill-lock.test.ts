@@ -443,6 +443,384 @@ test("release does not remove a lock owned by a different token", async () => {
   }
 });
 
+test("stale-marker takeover restores a fresh replacement marker and fails closed", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-takeover-race-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(lockDir, { recursive: true });
+    const staleLockOwner = JSON.stringify({
+      pid: deadProcessPid(),
+      name: "alpha",
+    });
+    await writeFile(join(lockDir, "owner.json"), staleLockOwner);
+    await mkdir(reclaimDir);
+    await writeFile(
+      join(reclaimDir, "owner.json"),
+      JSON.stringify({
+        pid: deadProcessPid(),
+        name: "alpha",
+        token: "stale-marker",
+      }),
+    );
+
+    let hookRan = false;
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeStaleMarkerTakeover: async (markerDir) => {
+          hookRan = true;
+          await rm(markerDir, { recursive: true, force: true });
+          await mkdir(markerDir);
+          await writeFile(
+            join(markerDir, "owner.json"),
+            JSON.stringify({
+              pid: process.pid,
+              name: "alpha",
+              token: "fresh-replacement",
+            }),
+          );
+        },
+      }),
+      /already in progress/,
+    );
+    assert.equal(hookRan, true);
+    assert.equal(await exists(reclaimDir), true);
+    const markerOwner = JSON.parse(
+      await readFile(join(reclaimDir, "owner.json"), "utf8"),
+    ) as { pid: number; token?: string };
+    assert.equal(markerOwner.pid, process.pid);
+    assert.equal(markerOwner.token, "fresh-replacement");
+    assert.equal(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+      staleLockOwner,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("stale orphan marker cleanup preserves a fresh replacement marker", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-cleanup-race-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(reclaimDir, { recursive: true });
+    await writeFile(
+      join(reclaimDir, "owner.json"),
+      JSON.stringify({
+        pid: deadProcessPid(),
+        name: "alpha",
+        token: "stale-orphan",
+      }),
+    );
+
+    let hookRan = false;
+    const release = await acquireSkillLock(paths, "alpha", {
+      beforeStaleMarkerTakeover: async (markerDir) => {
+        hookRan = true;
+        await rm(markerDir, { recursive: true, force: true });
+        await mkdir(markerDir);
+        await writeFile(
+          join(markerDir, "owner.json"),
+          JSON.stringify({
+            pid: process.pid,
+            name: "alpha",
+            token: "fresh-orphan",
+          }),
+        );
+      },
+    });
+    assert.equal(hookRan, true);
+    assert.equal(await exists(reclaimDir), true);
+    const markerOwner = JSON.parse(
+      await readFile(join(reclaimDir, "owner.json"), "utf8"),
+    ) as { pid: number; token?: string };
+    assert.equal(markerOwner.pid, process.pid);
+    assert.equal(markerOwner.token, "fresh-orphan");
+    const lockOwner = JSON.parse(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+    ) as { pid: number };
+    assert.equal(lockOwner.pid, process.pid);
+    await release();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reclaim marker owner-write failure rolls back the marker", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-marker-rollback-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(lockDir, { recursive: true });
+    const staleLockOwner = JSON.stringify({
+      pid: deadProcessPid(),
+      name: "alpha",
+    });
+    await writeFile(join(lockDir, "owner.json"), staleLockOwner);
+
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeMarkerOwnerWrite: async (markerDir) => {
+          await mkdir(join(markerDir, "owner.json"));
+        },
+      }),
+    );
+    assert.equal(await exists(reclaimDir), false);
+    assert.equal(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+      staleLockOwner,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a replaced lock directory cannot be overwritten or deleted by a stalled writer", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-lock-replaced-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const successorOwner = JSON.stringify({
+      pid: process.pid,
+      name: "alpha",
+      startedAt: "2026-12-17T00:00:00.000Z",
+      token: "successor",
+    });
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeOwnerWrite: async (dir) => {
+          await rm(dir, { recursive: true, force: true });
+          await mkdir(dir);
+          await writeFile(join(dir, "owner.json"), successorOwner);
+        },
+      }),
+      /replaced before owner publication/,
+    );
+    assert.equal(await exists(lockDir), true);
+    assert.equal(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+      successorOwner,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a replaced reclaim marker directory cannot be overwritten or deleted by a stalled reclaimer", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-marker-replaced-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(lockDir, { recursive: true });
+    const staleLockOwner = JSON.stringify({
+      pid: deadProcessPid(),
+      name: "alpha",
+    });
+    await writeFile(join(lockDir, "owner.json"), staleLockOwner);
+    const successorMarker = JSON.stringify({
+      pid: process.pid,
+      name: "alpha",
+      token: "successor-marker",
+    });
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeMarkerOwnerWrite: async (markerDir) => {
+          await rm(markerDir, { recursive: true, force: true });
+          await mkdir(markerDir);
+          await writeFile(join(markerDir, "owner.json"), successorMarker);
+        },
+      }),
+      /replaced before owner publication/,
+    );
+    assert.equal(await exists(reclaimDir), true);
+    assert.equal(
+      await readFile(join(reclaimDir, "owner.json"), "utf8"),
+      successorMarker,
+    );
+    assert.equal(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+      staleLockOwner,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reclaimer refuses when the stale lock vanishes during re-check", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-skilllock-vanished-"));
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(
+      join(lockDir, "owner.json"),
+      JSON.stringify({ pid: deadProcessPid(), name: "alpha" }),
+    );
+    await assert.rejects(
+      acquireSkillLock(paths, "alpha", {
+        beforeReclaimRecheck: async (lockedDir) => {
+          await rm(lockedDir, { recursive: true, force: true });
+        },
+      }),
+      /already in progress/,
+    );
+    assert.equal(await exists(lockDir), false);
+    assert.equal(await exists(reclaimDir), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("stale marker takeover tolerates a marker that vanishes after the probe", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "prismctl-skilllock-marker-vanished-"),
+  );
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const reclaimDir = reclaimDirFor(paths.dataDir, "alpha");
+    await mkdir(reclaimDir, { recursive: true });
+    await writeFile(
+      join(reclaimDir, "owner.json"),
+      JSON.stringify({
+        pid: deadProcessPid(),
+        name: "alpha",
+        token: "stale-vanishing",
+      }),
+    );
+    const release = await acquireSkillLock(paths, "alpha", {
+      beforeStaleMarkerTakeover: async (markerDir) => {
+        await rm(markerDir, { recursive: true, force: true });
+      },
+    });
+    assert.equal(await exists(reclaimDir), false);
+    const owner = JSON.parse(
+      await readFile(join(lockDir, "owner.json"), "utf8"),
+    ) as { pid: number };
+    assert.equal(owner.pid, process.pid);
+    await release();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("acquisition sweeps stale parked quarantine debris but keeps fresh parked markers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-skilllock-parked-"));
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockKey = createHash("sha256")
+      .update("alpha")
+      .digest("hex")
+      .slice(0, 16);
+    const lockBase = `.update-${lockKey}.lock`;
+    const staleParkedLock = join(
+      paths.dataDir,
+      `${lockBase}.stale-0123456789abcdef`,
+    );
+    const staleParkedMarker = join(
+      paths.dataDir,
+      `${lockBase}.reclaim.stale-1111111111111111`,
+    );
+    const freshParkedMarker = join(
+      paths.dataDir,
+      `${lockBase}.reclaim.stale-2222222222222222`,
+    );
+    const freshOwnerlessParkedMarker = join(
+      paths.dataDir,
+      `${lockBase}.reclaim.stale-3333333333333333`,
+    );
+    const otherKey = createHash("sha256")
+      .update("beta")
+      .digest("hex")
+      .slice(0, 16);
+    const otherParked = join(
+      paths.dataDir,
+      `.update-${otherKey}.lock.stale-4444444444444444`,
+    );
+
+    await mkdir(staleParkedLock, { recursive: true });
+    await writeFile(
+      join(staleParkedLock, "owner.json"),
+      JSON.stringify({ pid: deadProcessPid(), name: "alpha" }),
+    );
+    await mkdir(staleParkedMarker, { recursive: true });
+    const old = new Date(Date.now() - 2 * RECLAIM_MARKER_GRACE_MS);
+    await utimes(staleParkedMarker, old, old);
+    await mkdir(freshParkedMarker, { recursive: true });
+    await writeFile(
+      join(freshParkedMarker, "owner.json"),
+      JSON.stringify({
+        pid: process.pid,
+        name: "alpha",
+        token: "fresh-parked",
+      }),
+    );
+    await mkdir(freshOwnerlessParkedMarker, { recursive: true });
+    await mkdir(otherParked, { recursive: true });
+    await writeFile(
+      join(otherParked, "owner.json"),
+      JSON.stringify({ pid: deadProcessPid(), name: "beta" }),
+    );
+
+    const release = await acquireSkillLock(paths, "alpha");
+    assert.equal(await exists(staleParkedLock), false);
+    assert.equal(await exists(staleParkedMarker), false);
+    assert.equal(await exists(freshParkedMarker), true);
+    assert.equal(await exists(freshOwnerlessParkedMarker), true);
+    assert.equal(await exists(otherParked), true);
+    await release();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refusal names lock path and owner pid/startedAt for PID-reuse recovery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "prismctl-skilllock-reuse-"));
+  try {
+    const paths = getStatePaths(join(root, "data"));
+    const lockDir = lockDirFor(paths.dataDir, "alpha");
+    const startedAt = "2026-12-17T00:00:00.000Z";
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(
+      join(lockDir, "owner.json"),
+      JSON.stringify({
+        pid: process.pid,
+        name: "alpha",
+        startedAt,
+        token: "holder",
+      }),
+    );
+    await assert.rejects(acquireSkillLock(paths, "alpha"), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /already in progress/);
+      assert.ok(error.message.includes(lockDir));
+      assert.ok(error.message.includes(`owner pid ${String(process.pid)}`));
+      assert.ok(error.message.includes(`started ${startedAt}`));
+      assert.ok(error.message.includes("reused"));
+      return true;
+    });
+    assert.equal(await exists(lockDir), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("stale staging cleanup keeps live-pid staging directories", async () => {
   const root = await mkdtemp(join(tmpdir(), "prismctl-skilllock-staging-"));
   try {
