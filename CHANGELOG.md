@@ -2,6 +2,20 @@
 
 All notable changes to Prism (`prismctl`) are recorded here.
 
+## [0.1.1] - 2026-12-17
+
+Pre-stable patch release fixing a Linux-only skill-lock race exposed by CI.
+
+### Fixed
+
+- Skill-lock acquisition and reclaim-marker publication now detect a foreign
+  owner record (`owner.json` with another token) before rollback, so a stalled
+  writer cannot delete or overwrite a successor's directory when Linux reuses
+  the directory inode after `rm` + `mkdir`.
+- `EEXIST` from the exclusive owner write with a foreign owner is reported as
+  a replaced-before-publication refusal with `cause`, preserving the
+  successor's owner record; added deterministic regression test.
+
 ## [0.1.0] - 2026-12-17
 
 First usable pre-stable release. Distributed as a private/local source release

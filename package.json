@@ -1,6 +1,6 @@
 {
   "name": "prismctl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "license": "UNLICENSED",
   "description": "Prism — local control plane for AI agent skills: manage which skills each agent host can see, per project and per host.",

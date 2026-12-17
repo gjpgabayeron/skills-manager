@@ -33,7 +33,7 @@ change would be unsafe.
   bundled scripts, network URLs, and external instruction references; risky or
   incompletely scanned content requires explicit acknowledgement.
 
-Prism 0.1.0 is a pre-stable private/local source release. See
+Prism 0.1.1 is a pre-stable private/local source release. See
 [Status and known limitations](#status-and-known-limitations).
 
 ## Requirements
@@ -45,7 +45,7 @@ Prism 0.1.0 is a pre-stable private/local source release. See
 
 ## Install and run from a checkout
 
-Version 0.1.0 is distributed as a private/local source release (not an npm
+Version 0.1.1 is distributed as a private/local source release (not an npm
 package); build it from source:
 
 ```sh
@@ -313,7 +313,7 @@ npm run build
 - Decision records: [ADR-0001](docs/adr/0001-adopt-agents-skills-as-library.md),
   [ADR-0002](docs/adr/0002-release-cycle-qualification.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
-- Release qualification: [docs/releases/0.1.0.md](docs/releases/0.1.0.md)
+- Release qualification: [docs/releases/0.1.1.md](docs/releases/0.1.1.md)
 - Domain language: [GLOSSARY.md](GLOSSARY.md)
 - User personas and edge cases: [docs/personas.md](docs/personas.md)
 - Host research: [docs/research/host-adapters.md](docs/research/host-adapters.md)
@@ -321,7 +321,7 @@ npm run build
 
 ## Status and known limitations
 
-Prism is on the pre-stable 0.1.0 line; see
+Prism is on the pre-stable 0.1.1 line; see
 [ADR-0002](docs/adr/0002-release-cycle-qualification.md) for the release-cycle
 qualification policy. Known limitations in this pre-stable line include:
 
