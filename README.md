@@ -313,6 +313,7 @@ npm run build
 - Decision records: [ADR-0001](docs/adr/0001-adopt-agents-skills-as-library.md),
   [ADR-0002](docs/adr/0002-release-cycle-qualification.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Release qualification: [docs/releases/0.1.0.md](docs/releases/0.1.0.md)
 - Domain language: [GLOSSARY.md](GLOSSARY.md)
 - User personas and edge cases: [docs/personas.md](docs/personas.md)
 - Host research: [docs/research/host-adapters.md](docs/research/host-adapters.md)
